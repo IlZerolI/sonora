@@ -1,0 +1,16 @@
+# Optional runtimes for SONORA's local AI features. They are NOT installed by
+# requirements.txt because each adds a sizeable download and is only needed for
+# Speech Lab / Sound Classification.
+#
+# Install with:
+#   .venv\Scripts\python.exe -m pip install -r backend\requirements-optional.txt
+# or run:  .\start.ps1 -WithModels
+#
+# Model weights are still downloaded separately, and only when you press Install
+# in SONORA's Settings > Models (nothing is downloaded on startup).
+
+# Speech Lab: local Whisper transcription on CPU (CTranslate2 backend).
+faster-whisper==1.2.1
+
+# Sound Classification: ONNX Runtime (CPU) for YAMNet.
+onnxruntime==1.32.0

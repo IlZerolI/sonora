@@ -1,0 +1,6 @@
+# Normalise line endings in the repository. Files are stored with LF and checked
+# out with native endings; Windows scripts get CRLF so cmd.exe and PowerShell 5.1 read them cleanly.
+* text=auto
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
