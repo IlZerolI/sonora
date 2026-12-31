@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -246,6 +247,28 @@ def counts() -> dict[str, int]:
     output["active"] = output["pending"] + output["running"]
     output["total"] = sum(by_status.values())
     return output
+
+
+def active_jobs_referencing(needle: str, job_types: tuple[str, ...] = ()) -> list[dict[str, str]]:
+    """Return queued/running jobs whose stored params mention `needle` (an asset, dataset or pipeline id).
+
+    Used by delete endpoints to refuse removing something an active job still depends on. Ids are
+    short hex strings, so a LIKE match on params_json cannot collide with unrelated values; the
+    optional `job_types` filter narrows the check to the job types that can reference that kind of id.
+    """
+    if not needle:
+        return []
+    sql = "SELECT id, type, title FROM jobs WHERE status IN ('pending', 'running') AND params_json LIKE ?"
+    params: list[Any] = [f"%{needle}%"]
+    if job_types:
+        sql += " AND type IN (" + ", ".join("?" for _ in job_types) + ")"
+        params.extend(job_types)
+    try:
+        with db() as conn:
+            rows = conn.execute(sql + " ORDER BY created_at, id", params).fetchall()
+    except sqlite3.OperationalError:
+        return []  # A database created before the jobs table existed has no active jobs.
+    return [{"id": str(row["id"]), "type": str(row["type"]), "title": str(row["title"])} for row in rows]
 
 
 def progress_snapshot(job_id: str) -> dict[str, Any]:

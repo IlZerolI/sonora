@@ -19,7 +19,7 @@ import numpy as np
 from .. import config
 from ..core import dsp
 from ..db import db, row_to_dict, utcnow
-from ..errors import BadRequest, JobCancelled, ModelUnavailable, NotFound
+from ..errors import BadRequest, JobCancelled, ModelUnavailable, NotFound, ResourceInUse
 from . import audio_service
 
 # Optional reporting hooks used by the background job engine. Synchronous callers leave them as None.
@@ -121,6 +121,35 @@ def install_model(size: str) -> dict[str, Any]:
             raise ModelUnavailable(f"Model download failed: {exc}") from exc
     status = model_status()
     return {"installed": True, "size": size, "status": status}
+
+
+def uninstall_model(size: str) -> dict[str, Any]:
+    """Delete a downloaded Whisper model folder from data/models/whisper/<size> (`DELETE` is idempotent per folder).
+
+    The in-memory copy is dropped first; the recorded transcripts are kept. Nothing outside the
+    Whisper model directory can be removed, and an unknown size is rejected before any file access.
+    """
+    size = (size or "").lower()
+    if size not in WHISPER_MODELS:
+        raise BadRequest(f"Unknown Whisper size '{size}'. Choose tiny, base or small.")
+    target = _model_dir(size)
+    root = (config.MODEL_DIR / "whisper").resolve()
+    resolved = target.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise BadRequest("Refusing to remove a folder outside the Whisper model directory.")
+    with _MODEL_LOCK:
+        if not target.exists():
+            raise NotFound(f"whisper-{size} is not installed, so there is nothing to remove.")
+        _LOADED.pop(size, None)
+        freed_mb = _dir_size_mb(target)
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            raise ResourceInUse(
+                f"Could not remove the whisper-{size} model files: {exc}. Stop any running transcription and try again."
+            ) from exc
+    status = model_status()
+    return {"uninstalled": True, "size": size, "freed_mb": freed_mb, "status": status}
 
 
 def _get_model(size: str) -> Any:

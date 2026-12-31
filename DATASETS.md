@@ -130,7 +130,7 @@ During training, features are computed once per item with `dsp.extract_feature_v
 - Put all items of the same recording session in one split if you can; SONORA's per-class random split can leak near-duplicate clips (e.g. overlapping segments of one lecture) into train and test, inflating scores.
 - Audio is resampled to 22,050 Hz and reduced to 49 features per clip (MFCC statistics over the whole clip, no time localisation). The clip length is not fixed: the STFT statistics are computed over whatever frames the clip contains, so 0.6 s tones and 10 s field recordings are both accepted, but the vector does not encode duration directly.
 - MP3/M4A/AAC items need FFmpeg on `PATH`; WAV/FLAC/OGG/AIFF are decoded by libsndfile.
-- To remove a dataset, delete its row and directory under `data/datasets/<id>` by hand: there is no delete endpoint or button yet. Experiments trained on it keep their metrics and artifacts, but cannot be reproduced and their dataset page shows a not-found error.
+- To remove a dataset use **Delete dataset** on the Datasets page (or `DELETE /api/ml/datasets/{id}`), which removes its row and the whole `data/datasets/<id>` folder (audio, manifest, cached features). It is refused with 409 `resource_in_use` while any experiment still references the dataset or a training job is using it: delete those experiments in ML Experiments first (they are listed in the error). There is no force delete; deleting rows or folders by hand behind the app's back leaves experiments that cannot be reproduced.
 
 ---
 
@@ -148,3 +148,5 @@ ZIP upload ──► validate + extract ──► parse manifest ──► regis
                                                                  │
                                    validation + test metrics, artifact, row
 ```
+
+**Deletion:** `DELETE /api/ml/datasets/{id}` (**Delete dataset** on the Datasets page) removes the folder and the row once no experiment references the dataset and no training job is queued or running for it; otherwise it is refused with 409 `resource_in_use` and lists the blocking experiments or jobs. Deleting an experiment (`DELETE /api/ml/experiments/{id}`, **Delete experiment** in ML Experiments) removes only that experiment and its artifact folder; the dataset stays.

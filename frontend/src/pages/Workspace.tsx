@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AudioLines, Clock3, Download, Eraser, FileAudio, FolderInput, Gauge, GitBranch, Keyboard, Pause, Play, Repeat, RotateCcw, Scissors, Square, Upload, Volume2, VolumeX, Waves,
+  AudioLines, Clock3, Download, Eraser, FileAudio, FolderInput, Gauge, GitBranch, Keyboard, Pause, Play, Repeat, RotateCcw, Scissors, Square, Trash2, Upload, Volume2, VolumeX, Waves,
 } from "lucide-react";
 import { api, assetFileUrl, errorMessage } from "../api/client";
-import type { ProcessResponse } from "../api/types";
+import type { Asset, ProcessResponse } from "../api/types";
 import { Badge, Button, Card, EmptyState, InlineError, KV, Notice, Segmented, Stat, Toggle, cx } from "../components/ui";
 import { WaveformView } from "../components/WaveformView";
 import { PageHeader } from "../components/page";
 import { formatBytes, formatClock, formatDbfs, formatDuration, formatPercent, formatSeconds, formatSigned } from "../lib/format";
+import { deleteRecordingPrompt, recordingDeletedMessage } from "../lib/library";
 import { applyInOut, isTypingTarget, mutedToggle, type PendingMark } from "../lib/transport";
 import { nudgeStep, visibleRange, zoomAt, type TimeRange, type TimeSelection } from "../lib/waveform";
 import { useApp } from "../state/AppContext";
@@ -29,6 +30,8 @@ export function Workspace() {
   const [error, setError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<ProcessResponse | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [bottomTab, setBottomTab] = useState<"details" | "children">("details");
   const dropDepth = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -43,6 +46,7 @@ export function Workspace() {
     setZoom(null);
     setError(null);
     setLastResult(null);
+    setLibraryError(null);
   }, [assetId]);
 
   const duration = selected?.duration ?? 0;
@@ -183,6 +187,26 @@ export function Workspace() {
     }
   };
 
+  // Deletes the recording with everything derived from it and the runs attached to it. The backend
+  // refuses with 409 while an active job still uses any of those recordings; the message says which.
+  const deleteRecording = async (target: Asset) => {
+    if (deleting) return;
+    if (!window.confirm(deleteRecordingPrompt(target, assets))) return;
+    setDeleting(true);
+    setLibraryError(null);
+    try {
+      const result = await api.deleteAsset(target.id);
+      await refreshAssets();
+      toast("success", recordingDeletedMessage(target.name, result));
+    } catch (err) {
+      const message = errorMessage(err);
+      setLibraryError(message);
+      toast("error", "Delete failed: " + message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const onFiles = (files: FileList | null) => {
     const file = files?.[0];
     if (file) void uploadFile(file);
@@ -250,6 +274,7 @@ export function Workspace() {
               <Download size={14} aria-hidden />
               <span>Download WAV</span>
             </a>
+            <Button size="sm" variant="danger" icon={<Trash2 size={14} />} busy={deleting} disabled={deleting} onClick={() => void deleteRecording(selected)}>Delete recording</Button>
           </div>
         }
       />
@@ -555,17 +580,28 @@ export function Workspace() {
 
         <Card title="Library" icon={<FolderInput size={16} />} subtitle={"All recordings in this workspace (" + assets.length + ")"}>
           {derived.length > 0 && (
-            <p className="inline-note" style={{ marginTop: 0 }}>{derived.length} derived file{derived.length === 1 ? "" : "s"} can be removed later from Settings → Storage cleanup; originals are never deleted by cleanup.</p>
+            <p className="inline-note" style={{ marginTop: 0 }}>{derived.length} derived file{derived.length === 1 ? "" : "s"} can be removed from Settings → Storage cleanup, or together with their source recording using the trash button; cleanup never deletes originals.</p>
           )}
+          {libraryError && <InlineError message={libraryError} onDismiss={() => setLibraryError(null)} />}
           <ul className="item-list item-list-scroll">
             {assets.slice(0, 30).map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="item-row-wrap">
                 <button type="button" className={cx("item-row", item.id === selected.id && "is-active")} onClick={() => selectAsset(item.id)}>
                   <span className="item-main">
                     <strong>{item.name}</strong>
                     <span className="dim small">{formatClock(item.created_at)}</span>
                   </span>
                   <Badge tone={item.kind === "original" ? "neutral" : item.kind === "pipeline" ? "info" : "accent"}>{item.kind}</Badge>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-danger item-row-action"
+                  title={"Delete '" + item.name + "' and its derived versions"}
+                  aria-label={"Delete recording " + item.name}
+                  disabled={deleting}
+                  onClick={() => void deleteRecording(item)}
+                >
+                  <Trash2 size={14} aria-hidden />
                 </button>
               </li>
             ))}

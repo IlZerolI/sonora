@@ -11,6 +11,9 @@ import type {
   ClassificationRunSummary,
   ClassificationStatus,
   Dataset,
+  DeleteAssetResult,
+  DeleteDatasetResult,
+  DeleteExperimentResult,
   Experiment,
   Features,
   FilterResponse,
@@ -37,6 +40,8 @@ import type {
   Spectrum,
   SystemInfo,
   SystemOverview,
+  UninstallClassificationResult,
+  UninstallSpeechResult,
   Waveform,
 } from "./types";
 
@@ -153,11 +158,15 @@ export const api = {
     request<FilterResponse>("/api/audio/" + encodeURIComponent(id) + "/filter-response", jsonBody("POST", { ...spec, n_points })),
   process: (id: string, operations: { op: string; params: Record<string, unknown> }[], name?: string) =>
     request<ProcessResponse>("/api/audio/" + encodeURIComponent(id) + "/process", jsonBody("POST", { name: name || null, operations })),
+  /** Delete a recording, its derived versions and the transcripts/classification runs attached to them. */
+  deleteAsset: (id: string) => request<DeleteAssetResult>("/api/audio/" + encodeURIComponent(id), { method: "DELETE" }),
 
   // --- speech --------------------------------------------------------------
   speechStatus: () => request<SpeechStatus>("/api/speech/status"),
   installSpeechModel: (size: string) =>
     request<SpeechStatus & { installed?: boolean }>("/api/speech/models/" + encodeURIComponent(size) + "/install", { method: "POST" }),
+  uninstallSpeechModel: (size: string) =>
+    request<UninstallSpeechResult>("/api/speech/models/" + encodeURIComponent(size), { method: "DELETE" }),
   transcribe: (assetId: string, body: { model_size: string; language: string | null; beam_size: number; word_timestamps: boolean }) =>
     request<SpeechRun>("/api/speech/transcribe/" + encodeURIComponent(assetId), jsonBody("POST", body)),
   speechRuns: (assetId?: string | null) => request<{ items: SpeechRunSummary[]; count: number }>("/api/speech/runs" + buildQuery({ asset_id: assetId })),
@@ -166,6 +175,7 @@ export const api = {
   // --- sound classification --------------------------------------------------
   classificationStatus: () => request<ClassificationStatus>("/api/classification/status"),
   installClassificationModel: () => request<ClassificationStatus & { installed?: boolean }>("/api/classification/models/install", { method: "POST" }),
+  uninstallClassificationModel: () => request<UninstallClassificationResult>("/api/classification/models", { method: "DELETE" }),
   classify: (assetId: string, body: { top_k: number; timeline: boolean; window_s: number; hop_s: number }) =>
     request<ClassificationResult>("/api/classification/classify/" + encodeURIComponent(assetId), jsonBody("POST", body)),
   classificationRuns: (assetId?: string | null) =>
@@ -190,12 +200,14 @@ export const api = {
   // --- machine learning -------------------------------------------------------
   datasets: () => request<{ items: Dataset[]; count: number }>("/api/ml/datasets"),
   dataset: (id: string) => request<Dataset>("/api/ml/datasets/" + encodeURIComponent(id)),
+  deleteDataset: (id: string) => request<DeleteDatasetResult>("/api/ml/datasets/" + encodeURIComponent(id), { method: "DELETE" }),
   createSyntheticDataset: (body: { name: string; description?: string; samples_per_class: number; seed: number }) =>
     request<Dataset>("/api/ml/datasets/synthetic", jsonBody("POST", body)),
   importDatasetZip: (file: File, name?: string, description?: string) =>
     request<Dataset>("/api/ml/datasets/import", { method: "POST", body: toForm({ file, name, description }) }),
   experiments: () => request<{ items: Experiment[]; count: number }>("/api/ml/experiments"),
   experiment: (id: string) => request<Experiment>("/api/ml/experiments/" + encodeURIComponent(id)),
+  deleteExperiment: (id: string) => request<DeleteExperimentResult>("/api/ml/experiments/" + encodeURIComponent(id), { method: "DELETE" }),
   trainExperiment: (body: {
     name: string;
     dataset_id: string;

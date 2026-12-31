@@ -4,7 +4,7 @@ This page records how the project is tested and the **actual results observed on
 
 ## 1. Automated tests in the repository
 
-### 1.1 Backend — pytest (72 tests)
+### 1.1 Backend — pytest (78 tests)
 
 ```powershell
 cd C:\path\to\SONORA\backend
@@ -14,11 +14,12 @@ cd C:\path\to\SONORA\backend
 **Last result:**
 
 ```text
-........................................................................    [100%]
-72 passed, 2 warnings in 28.59s
+78 passed, 2 warnings in 34.43s
 ```
 
-(The v0.1.0 baseline of 47 tests ran in 6.7–14.4 s. With the job-engine tests the full suite takes about 23–25 s: `tests/test_jobs.py` alone needs roughly 20–23 s because several tests deliberately wait on worker threads, polling intervals and heartbeats. `tests/test_jobs.py` was also run three more times on its own after the last change: 19 passed each time, 20.2–22.6 s. The UI/speed pass added two tests to `tests/test_api.py` (gzip middleware; gzip and cache headers on the real app), making 68; after that the full suite passed twice in a row (23.10 s and 28.10 s). The job-search pass added one more test to `tests/test_jobs.py` (free-text search), making 69; the full suite passed in 23.92 s. The fourth pass (command palette and Workspace keyboard transport) changed no backend code; the full suite passed again in 19.76 s. The fifth pass added three tests to `tests/test_jobs.py` (retrying a failed job from its stored parameters, rejecting active jobs and a duplicate active retry, and unknown ids or inputs that were deleted), making 72; the full suite passed in 28.59 s, and the three retry tests alone passed in 5.93 s.)
+(Summary line as printed by `pytest -q`; the progress dots and the two warnings printed above it are omitted here.)
+
+(The v0.1.0 baseline of 47 tests ran in 6.7–14.4 s. With the job-engine tests the full suite takes about 23–25 s: `tests/test_jobs.py` alone needs roughly 20–23 s because several tests deliberately wait on worker threads, polling intervals and heartbeats. `tests/test_jobs.py` was also run three more times on its own after the last change: 19 passed each time, 20.2–22.6 s. The UI/speed pass added two tests to `tests/test_api.py` (gzip middleware; gzip and cache headers on the real app), making 68; after that the full suite passed twice in a row (23.10 s and 28.10 s). The job-search pass added one more test to `tests/test_jobs.py` (free-text search), making 69; the full suite passed in 23.92 s. The fourth pass (command palette and Workspace keyboard transport) changed no backend code; the full suite passed again in 19.76 s. The fifth pass added three tests to `tests/test_jobs.py` (retrying a failed job from its stored parameters, rejecting active jobs and a duplicate active retry, and unknown ids or inputs that were deleted), making 72; the full suite passed in 28.59 s, and the three retry tests alone passed in 5.93 s. The deletion pass added `tests/test_delete.py` with 6 tests (see the table), making 78 collected cases.)
 
 The two warnings are benign and expected:
 
@@ -29,7 +30,7 @@ The two warnings are benign and expected:
 
 `tests/conftest.py` points `SONORA_DATA_DIR` at a fresh temporary directory and sets `SONORA_MAX_UPLOAD_MB=20`, so the suite never touches your real `data/` folder. Because the temporary data directory has no installed models, the model-dependent API tests assert the honest 409 responses (“not installed … press Install”) rather than pretending to run Whisper or YAMNet.
 
-**What is covered** (64 test functions, 72 collected cases with parametrisation):
+**What is covered** (70 test functions, 78 collected cases with parametrisation):
 
 | File | Tests | Coverage |
 | --- | --- | --- |
@@ -37,9 +38,10 @@ The two warnings are benign and expected:
 | `tests/test_bosnian.py` | 7 functions | Normalisation rules (diacritics preserved/folded, apostrophes, punctuation), WER substitution, insertion/deletion, perfect and empty hypotheses, CER diacritic sensitivity, corpus WER pooled not averaged, character alignment operations |
 | `tests/test_ml.py` | 6 functions | Synthetic dataset metadata and file layout, seeded per-class splits are disjoint and present in every split, metric calculations with absent classes, train → reproduce → predict (identical results, artifact reload), missing/corrupt model is reported, invalid model configurations rejected |
 | `tests/test_api.py` | 10 functions | Health and system payloads; full upload → stats/spectrum/spectrogram/features/segments/waveform → process → filter-response → download workflow; invalid requests return clear 4xx errors; pipeline success, failure (no output written, later nodes skipped) and save/reload/delete; optional models report 409 without downloading; ZIP import + training via HTTP; Bosnian and privacy endpoints; retention cleanup never deletes originals; gzip middleware on a tiny app (large JSON compressed with `Vary: Accept-Encoding` and a correct round-trip, identity and small bodies left alone, SSE stream never compressed) and on the real app (`/api/system` gzipped with the job counts intact, audio file not compressed, `/` → `no-cache`, hashed `assets/*.js` → gzip + `public, max-age=31536000, immutable`) |
+| `tests/test_delete.py` | 6 functions | Deleting a recording removes every derived descendant and the speech/classification runs attached to them (the original's file and rows are gone, job history rows are kept); deleting a recording is refused with 409 `resource_in_use` while an active job of an asset-using type references it or a descendant; deleting a dataset is refused with 409 while an experiment references it (the error lists `experiment_ids`) and succeeds once the experiment is deleted (folder and row gone, artifact 404); a failed experiment without an artifact can be deleted; dataset delete is refused while a `train_experiment` job is active; uninstalling Whisper and YAMNet removes the model folders and flips the status to not installed while keeping transcripts and classification runs |
 | `tests/test_jobs.py` | 23 functions | Job engine over HTTP with the real `JobEngine` threads: full lifecycle and SSE streams (per-job `progress`/`end`, global `update`); a failing handler stores `error`, an error log line and keeps progress; cancelling a pending job (immediate) and a running job (cooperative, progress kept, no result), including the real classify handler cancelled between windows and the real transcribe handler cancelled mid-decode; duplicate active jobs rejected with 409 `job_duplicate` and accepted when dedupe is off; list filters, delete rules (active → 409, terminal → deleted with logs) and clear-finished; restart recovery marks interrupted `running` jobs `failed`/`Interrupted` and runs the queued ones; recovery leaves jobs owned by another live process alone; graceful shutdown requeues the interrupted job and it resumes after restart; worker count controls real parallelism and invalid counts are rejected; exclusive types never run two at a time; a handler exception or a missing handler does not kill the worker; monotonic progress and incremental log polling; request validation (bad type, blank name, bad language, empty analyses, unknown node type, …); the real classify and transcribe handlers against fake model runtimes; a background training job and a batch-analysis job; free-text job search (`q`: Unicode-aware case-insensitive matching in title, id, type, stage and error, plain-language type labels, combination with the status/type filters and paging, literal `%`, blank searches ignored, 422 above 200 characters); retrying a failed job creates a new job (201) with the same type, title and parameters and runs it again (the retry fails the same way and records another failed attempt); retrying a pending or running job is rejected with 409 `job_conflict`, and a second retry while an identical one is still active with 409 `job_duplicate` naming the active retry; retrying an unknown job is 404, and a retry whose recording was deleted is 404 with a message naming the original job |
 
-### 1.2 Frontend — Vitest (87 tests) and type-checked build
+### 1.2 Frontend — Vitest (112 tests, including jsdom component tests) and type-checked build
 
 ```powershell
 cd C:\path\to\SONORA\frontend
@@ -50,46 +52,104 @@ npm run build     # tsc -b && vite build
 **Last result:**
 
 ```text
-✓ src/lib/transport.test.ts (12 tests)
-✓ src/lib/color.test.ts     (4 tests)
-✓ src/lib/command.test.ts   (13 tests)
-✓ src/lib/waveform.test.ts  (18 tests)
-✓ src/lib/jobs.test.ts      (24 tests)
-✓ src/lib/format.test.ts    (11 tests)
-✓ src/lib/nav.test.ts       (5 tests)
+✓ src/lib/color.test.ts            (4 tests)
+✓ src/lib/transport.test.ts        (12 tests)
+✓ src/lib/command.test.ts          (13 tests)
+✓ src/lib/waveform.test.ts         (18 tests)
+✓ src/lib/library.test.ts          (12 tests)
+✓ src/lib/jobs.test.ts             (24 tests)
+✓ src/lib/format.test.ts           (11 tests)
+✓ src/lib/nav.test.ts              (5 tests)
+✓ src/components/ui.test.tsx       (5 tests)
+✓ src/state/AppContext.test.tsx    (4 tests)
+✓ src/App.test.tsx                 (4 tests)
 
-Test Files  7 passed (7)
-     Tests  87 passed (87)
+Test Files  11 passed (11)
+     Tests  112 passed (112)
 ```
 
-The Vitest environment is `node`: the tests cover the pure helpers in `src/lib/` — time/level/byte formatting, score-to-colour mapping, waveform pointer/time math (selection clamping, zoom/pan, hit-testing), and the Job Center helpers in `jobs.ts` (tab filters, status labels and badge tones — including "Queued" for pending and "Cancelling…" for a running job with a cancel request — type labels, progress clamping, when a job can be cancelled or deleted, `#/jobs?job=<id>` hash round-trip, appending only newer log lines, log timestamp formatting, the adaptive poll delay for active/idle/connected states, the queue-counts signature that decides when a live update reloads the list, the job-search helpers — whitespace normalisation and length cap, the list summary line with and without a search, and empty-state copy for a search, a filter or a fresh install — `formatRelativeTime` (`just now`, `45m ago`, `3h ago`, `2d ago`, then a short date, with clock skew and missing values handled) and the Job Center deep-link helpers (`jobNewRequested`, `jobCenterHash`: `#/jobs`, `#/jobs?job=<id>`, `#/jobs?new=1`, with a job id winning over the new-job flag). The fourth pass added `command.test.ts` (`foldText`, `scorePaletteEntry`, `rankPaletteEntries` ranking and limits, `wrapIndex` wraparound including the empty list and starting offset −1, `highlightRanges`, `paletteShortcutLabel` for Ctrl and ⌘) and `transport.test.ts` (`applyInOut`: pending opposite mark → sorted selection, moving one edge of an existing selection, same-edge press moving the pending mark, a region shorter than the minimum or reversed being dropped back to a pending mark, non-finite time ignored, and `isTypingTarget` for input/textarea/select/option/contenteditable), and extended `waveform.test.ts` with `nudgeStep` (1 s / 5 s steps, quarter of the visible span below 2 s). The fifth pass added `nav.test.ts` (`routeFromHash` for every route, query strings, an unknown hash and the empty hash; `routeLabel` for every route and an unknown route) and extended `command.test.ts` (`nextPaletteIndex`: ArrowDown/ArrowUp wrapping at both ends, Home, End, an empty list and an out-of-range active index), `jobs.test.ts` (`jobRetryLabel`: Retry for failed and cancelled, Run again for completed, null for pending/running) and `transport.test.ts` (`mutedToggle`: an audible level is muted and remembered, unmuting at 0 restores it, a zero memory falls back to 1, out-of-range and non-finite values are clamped). Canvas drawing and React pages (including `JobCenter.tsx`, `CommandPalette.tsx` and `Workspace.tsx`) are not unit-tested in the repository; they were exercised through the browser checks below.
+(On the development machine the run takes about 10 s: jsdom setup for the three component files and real timers for the toast/timer tests dominate; the `node` helper tests take milliseconds each. The earlier seventh-file baseline of 87 tests ran in about 1.1 s.)
 
-**Production build (last run, 3.87 s):**
+The Vitest environment is `node`: the tests cover the pure helpers in `src/lib/` — time/level/byte formatting, score-to-colour mapping, waveform pointer/time math (selection clamping, zoom/pan, hit-testing), and the Job Center helpers in `jobs.ts` (tab filters, status labels and badge tones — including "Queued" for pending and "Cancelling…" for a running job with a cancel request — type labels, progress clamping, when a job can be cancelled or deleted, `#/jobs?job=<id>` hash round-trip, appending only newer log lines, log timestamp formatting, the adaptive poll delay for active/idle/connected states, the queue-counts signature that decides when a live update reloads the list, the job-search helpers — whitespace normalisation and length cap, the list summary line with and without a search, and empty-state copy for a search, a filter or a fresh install — `formatRelativeTime` (`just now`, `45m ago`, `3h ago`, `2d ago`, then a short date, with clock skew and missing values handled) and the Job Center deep-link helpers (`jobNewRequested`, `jobCenterHash`: `#/jobs`, `#/jobs?job=<id>`, `#/jobs?new=1`, with a job id winning over the new-job flag). The fourth pass added `command.test.ts` (`foldText`, `scorePaletteEntry`, `rankPaletteEntries` ranking and limits, `wrapIndex` wraparound including the empty list and starting offset −1, `highlightRanges`, `paletteShortcutLabel` for Ctrl and ⌘) and `transport.test.ts` (`applyInOut`: pending opposite mark → sorted selection, moving one edge of an existing selection, same-edge press moving the pending mark, a region shorter than the minimum or reversed being dropped back to a pending mark, non-finite time ignored, and `isTypingTarget` for input/textarea/select/option/contenteditable), and extended `waveform.test.ts` with `nudgeStep` (1 s / 5 s steps, quarter of the visible span below 2 s). The fifth pass added `nav.test.ts` (`routeFromHash` for every route, query strings, an unknown hash and the empty hash; `routeLabel` for every route and an unknown route) and extended `command.test.ts` (`nextPaletteIndex`: ArrowDown/ArrowUp wrapping at both ends, Home, End, an empty list and an out-of-range active index), `jobs.test.ts` (`jobRetryLabel`: Retry for failed and cancelled, Run again for completed, null for pending/running) and `transport.test.ts` (`mutedToggle`: an audible level is muted and remembered, unmuting at 0 restores it, a zero memory falls back to 1, out-of-range and non-finite values are clamped). The deletion pass added `library.test.ts` (12 tests: `descendantIds` lists derived recordings breadth-first and terminates on a corrupt cycle; the delete prompts and messages for recordings, datasets and experiments — counts, singular/plural, the experiment guard wording, artifact wording only for completed experiments, freed bytes — `uninstallModelPrompt` naming the model, the freed size and that saved runs are kept, and `plural`). It also added React component tests that opt into `jsdom` with a `// @vitest-environment jsdom` file header, import `@testing-library/jest-dom/vitest` explicitly and call `cleanup` in `afterEach`; the default environment stays `node`:
+
+- `components/ui.test.tsx` (5 tests): `CopyButton` copies, shows “Copied” and resets after 1.6 s; clicking again restarts the full window; unmounting clears the pending timer; a rejected async clipboard falls back to a temporary textarea + `execCommand('copy')`; and the textarea is removed even when `execCommand` throws.
+- `state/AppContext.test.tsx` (4 tests): toasts auto-dismiss after 5.5 s (info/success) or 10 s (error); early dismiss clears the pending timer; unmounting the provider clears every timer; only the four newest toasts survive a burst.
+- `App.test.tsx` (4 tests): `ErrorBoundary` shows the crash card with the error message and both recovery buttons; **Try again** recovers once the view stops throwing; **Reload page** calls the injected `onReload` once; and a throwing lazy page shows the crash card inside the app shell while navigation stays available.
+
+Canvas drawing and most React pages (including `JobCenter.tsx`, `CommandPalette.tsx`, `Workspace.tsx`, `Datasets.tsx`, `MLExperiments.tsx` and `Settings.tsx`) are still not unit-tested in the repository; they were exercised through the browser checks below and the committed Playwright suite (section 1.3).
+
+**Production build (deletion pass; 3.62 s on the run right after the change — three later runs took 6.9–9.0 s under background load and produced identical hashes):**
 
 ```text
-dist/index.html                         0.92 kB │ gzip:   0.56 kB
-dist/assets/index-BYtP2o2C.css         56.27 kB │ gzip:  11.43 kB
-dist/assets/index-T9MEz8s_.js         199.28 kB │ gzip:  64.06 kB
-dist/assets/JobCenter-BaYP4j7V.js      43.61 kB │ gzip:  13.29 kB
-dist/assets/Workspace-CyOz24Q7.js      39.80 kB │ gzip:  12.11 kB
-dist/assets/SpeechLab-vao8quWH.js      34.16 kB │ gzip:  10.00 kB
-dist/assets/MLExperiments-BXIsca7f.js  26.78 kB │ gzip:   8.13 kB
-dist/assets/Settings-DkFkDJYZ.js       20.72 kB │ gzip:   6.17 kB
-dist/assets/PipelineBuilder-1jsnVMpQ.js 19.13 kB │ gzip:  6.07 kB
-dist/assets/SignalAnalysis-BKBjJKuL.js 16.73 kB │ gzip:   5.44 kB
-dist/assets/SoundClassification-CoPhGRfa.js 14.79 kB │ gzip: 5.11 kB
-dist/assets/Filters-CSpkZRIU.js        14.15 kB │ gzip:   4.77 kB
-dist/assets/Spectrogram-CwHjl0HE.js    13.06 kB │ gzip:   5.21 kB
-dist/assets/Datasets-Bv2DkX89.js       12.73 kB │ gzip:   4.42 kB
-dist/assets/processParams-CxCSgdlK.js  11.58 kB │ gzip:   4.30 kB
-dist/assets/charts-CZ85hSZS.js          7.57 kB │ gzip:   2.85 kB
-... (small shared/icon chunks: waveform, page, hooks, color, transport, arrow-up, waves, trash-2, save, download, database, activity, rotate-ccw, clock-3, play)
-✓ built in 3.87s
+dist/index.html                             0.92 kB │ gzip:   0.56 kB
+dist/assets/index-K645J6rV.css             56.43 kB │ gzip:  11.47 kB
+dist/assets/index-CY_Wepo0.js             199.75 kB │ gzip:  64.12 kB
+dist/assets/JobCenter-DK06foOz.js          43.61 kB │ gzip:  13.29 kB
+dist/assets/Workspace-BWl2hONC.js          40.69 kB │ gzip:  12.38 kB
+dist/assets/SpeechLab-2tbohmlN.js          34.16 kB │ gzip:  10.00 kB
+dist/assets/MLExperiments-DVHvA4tY.js      28.41 kB │ gzip:   8.58 kB
+dist/assets/Settings-BloCW41s.js           22.12 kB │ gzip:   6.48 kB
+dist/assets/PipelineBuilder-nvSGArnW.js    19.13 kB │ gzip:   6.07 kB
+dist/assets/SignalAnalysis-CJzo3n6M.js     16.73 kB │ gzip:   5.44 kB
+dist/assets/SoundClassification-DNxExu1t.js 14.79 kB │ gzip:  5.10 kB
+dist/assets/Filters-DY2dQX3k.js            14.15 kB │ gzip:   4.77 kB
+dist/assets/Spectrogram-CyywGXky.js        13.06 kB │ gzip:   5.21 kB
+dist/assets/Datasets-C_1nEJns.js           13.40 kB │ gzip:   4.69 kB
+dist/assets/processParams-DPQiyBhP.js      11.58 kB │ gzip:   4.30 kB
+dist/assets/charts-WcYvviV6.js              7.57 kB │ gzip:   2.85 kB
+dist/assets/library-BmRLh_Xu.js             2.36 kB │ gzip:   0.99 kB
+... (small shared/icon chunks: waveform, page, hooks, color, transport, arrow-up, waves, trash-2, play, rotate-ccw, clock-3, download, activity, database, save, …)
+✓ built in 3.62s
 ```
 
-Every page is its own lazily loaded chunk (11 page chunks), so the entry file only carries the shell: 451.51 kB in one bundle before, and now 199.28 kB entry + 43.61 kB Job Center chunk (+ small shared chunks) for `#/jobs`. The third pass's search box and relative timestamps accounted for about 0.6 kB in the Job Center chunk and 0.4 kB in the stylesheet. The fourth pass added the command palette to the shell (mounted in `Layout`), which is why the entry grew from 179.80 to 197.18 kB (+17.38 kB raw, +5.87 kB gzip) and the stylesheet from 48.87 to 55.94 kB (+7.07 kB raw, +1.20 kB gzip) for the palette, trigger, shortcut panel and their responsive rules. Workspace grew from 34.08 to 39.11 kB (+5.03 kB raw, +1.37 kB gzip) for the keyboard transport and shortcut cheat-sheet. The fifth pass (shell accessibility, palette Home/End, job retry, Workspace mute) moved the entry from 197.18 to 199.28 kB (+2.10 kB raw, +0.62 kB gzip) and the stylesheet from 55.94 to 56.27 kB (+0.33 kB raw, +0.07 kB gzip) for the skip link, focus and mute-button rules; Job Center grew from 42.66 to 43.61 kB (+0.95 kB raw, +0.29 kB gzip) for the Retry button and the `/` search shortcut, and Workspace from 39.11 to 39.80 kB (+0.69 kB raw, +0.07 kB gzip) for the Mute button and the tenth shortcut row. The other page chunks are listed in the measurement table in 3.6.
+Every page is its own lazily loaded chunk (11 page chunks), so the entry file only carries the shell: 451.51 kB in one bundle before, and now 199.75 kB entry + 43.61 kB Job Center chunk (+ small shared chunks) for `#/jobs`. The third pass's search box and relative timestamps accounted for about 0.6 kB in the Job Center chunk and 0.4 kB in the stylesheet. The fourth pass added the command palette to the shell (mounted in `Layout`), which is why the entry grew from 179.80 to 197.18 kB (+17.38 kB raw, +5.87 kB gzip) and the stylesheet from 48.87 to 55.94 kB (+7.07 kB raw, +1.20 kB gzip) for the palette, trigger, shortcut panel and their responsive rules. Workspace grew from 34.08 to 39.11 kB (+5.03 kB raw, +1.37 kB gzip) for the keyboard transport and shortcut cheat-sheet. The fifth pass (shell accessibility, palette Home/End, job retry, Workspace mute) moved the entry from 197.18 to 199.28 kB (+2.10 kB raw, +0.62 kB gzip) and the stylesheet from 55.94 to 56.27 kB (+0.33 kB raw, +0.07 kB gzip) for the skip link, focus and mute-button rules; Job Center grew from 42.66 to 43.61 kB (+0.95 kB raw, +0.29 kB gzip) for the Retry button and the `/` search shortcut, and Workspace from 39.11 to 39.80 kB (+0.69 kB raw, +0.07 kB gzip) for the Mute button and the tenth shortcut row. The deletion pass added the delete/uninstall buttons, the shared `lib/library.ts` helpers (split out as a 2.36 kB chunk shared by Workspace, Datasets, ML Experiments and Settings) and their styles: Workspace 39.80 → 40.69 kB, ML Experiments 26.78 → 28.41 kB, Settings 20.72 → 22.12 kB, Datasets 12.73 → 13.40 kB, entry 199.28 → 199.75 kB, stylesheet 56.27 → 56.43 kB. The other page chunks are listed in the measurement table in 3.6.
 
 `tsc -b` runs with strict TypeScript (`noUnusedLocals`, `noUnusedParameters`) and passed with no errors.
+
+### 1.3 End-to-end — Playwright (9 tests, committed)
+
+```powershell
+cd C:\path\to\SONORA\frontend
+npm ci
+npm run build
+cd ..\e2e
+npm ci
+npx playwright install chromium      # once per machine; downloads Playwright's Chromium
+npm test                             # playwright test
+```
+
+`e2e/` is a separate npm package (its own `package.json` and `package-lock.json`, devDependency `@playwright/test ^1.66.1`). The suite drives the **built** app in a real Chromium against the real FastAPI backend; nothing is mocked.
+
+- **Configuration** (`e2e/playwright.config.ts`): one project (Desktop Chrome), `workers: 1`, `fullyParallel: false` (one shared backend and data directory), `retries: 1` on CI and `0` locally, `forbidOnly` on CI, 60 s per-test and 15 s per-expect timeouts, the `list` reporter, trace and screenshot kept on failure only, 90 s web-server timeout. Default port is 8137.
+- **Managed backend** (`scripts/start-backend.mjs`, the `webServer.command`): wipes and recreates the throwaway data directory, refuses a directory inside the repository (in particular the real `data/`), refuses to start when `frontend/dist/index.html` is missing (build the frontend first), picks Python from `SONORA_E2E_PYTHON`, then the repository's `.venv`, then `python`/`python3`, and starts `uvicorn app.main:app` on `127.0.0.1:<port>` with `SONORA_DATA_DIR` pointing at the throwaway directory. It records both PIDs in `<tmp>/sonora-e2e-<port>.pid.json`.
+- **Teardown** (`scripts/clean-data.mjs`, the `globalTeardown`): Playwright runs global teardown *before* it stops `webServer`, so the script stops the backend process tree itself through the PID file (the Python server, then the Node wrapper), waits until the port is free, deletes the throwaway data directory and confirms it stays gone. The first version let Playwright stop the server and was rewritten after the backend's own shutdown path recreated an empty folder skeleton right after deletion; with the PID-file teardown a run leaves no directory, no listener on 8137 and no shutdown noise in the log.
+- **Safety:** the suite never reads or writes the repository's `data/`. With `SONORA_E2E_URL` set, the suite uses an already running server as-is: no managed backend, no wipe and no data-directory teardown, and the Settings test then drops its "zero models installed" assertion because that server's data is not fresh (the other specs create and delete their own recordings, datasets, experiments and jobs through the API).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SONORA_E2E_PORT` | `8137` | Port of the managed backend (and of the default `baseURL`). |
+| `SONORA_E2E_PYTHON` | `.venv` in the repo, then `python` / `python3` | Python interpreter that has `backend/requirements.txt` installed. The CI job sets `python`. |
+| `SONORA_E2E_URL` | — | Use this running server (for example `http://127.0.0.1:8000`) instead of starting one. |
+| `SONORA_E2E_DATA` | `<tmp>/sonora-e2e-data` | Data directory of the managed backend. Must be outside the repository. |
+
+| Spec | Tests | What is verified |
+| --- | --- | --- |
+| `tests/delete.spec.ts` | 4 | **Workspace header:** a recording with two derived versions is deleted after the confirm dialog (the cancel path is exercised first and deletes nothing), the list shrinks accordingly, the toast reads `3 recordings removed`, and the API returns 404 for the recording and both derived versions. **Row trash button:** deletes just that recording, and the message says it had no derived versions. **Datasets / ML Experiments:** deleting a dataset in use is refused with the inline `role="alert"` error naming the one experiment (`used by 1 experiment`, `Delete those experiments in ML Experiments first`); deleting the experiment removes its artifact (404) and then the dataset delete succeeds. **Settings:** the explanation notice is shown, Remove buttons exist only on `.model-card.is-installed` cards, and on a fresh data directory zero models are installed. |
+| `tests/jobs.spec.ts` | 1 | A failed pipeline job created through the API (invalid `n_fft`) is selected in the Job Center detail: status Failed, `The job failed`, and the error text naming `n_fft`. **Retry** posts a new job (201, toast `Queued again: …`), the new job fails the same way, **Delete → Keep** keeps it, **Delete → Confirm delete** removes it (toast `Deleted job <id> and its logs.`, API 404), then the original is selected automatically and deleted, leaving zero rows in `.job-list`. |
+| `tests/mobile.spec.ts` | 2 | At 390×844 with touch: the closed drawer sits off-screen; the menu button opens it (`.sidebar.is-open`, `.sidebar-backdrop`, `aria-expanded`); Escape closes it and returns focus to the menu button; clicking the backdrop closes it; the Job Center nav button closes the drawer and opens `#/jobs` with the right title; zero console and page errors. Workspace, Job Center, Settings, Datasets and ML Experiments do not overflow horizontally (≤ 1 px) with a seeded recording, a synthetic dataset and a completed logistic-regression experiment (cleaned up in `finally`). |
+| `tests/shell.spec.ts` | 2 | Title, brand, the 11-button `Pages` navigation, Workspace auto-selecting a recording (or the welcome dropzone on an empty library), sidebar navigation to the Job Center, and the command palette (Control+k → search `Settings` → open → `#/settings` → Escape). The skip link is the first Tab stop, gets focus, and Enter moves focus to `#main-content`. |
+
+**Last result:**
+
+```text
+9 passed (24.5s)
+```
+
+That run left no `sonora-e2e-data` directory behind, nothing listening on port 8137, and no `no such table` / traceback lines from the backend. The run before it passed 9 tests in 20.2 s but leaked an empty data skeleton, which is what prompted the PID-file teardown. The very first run failed one test (8 passed, 1 failed): the selector `.table-selectable tbody tr` on the ML page matched the experiment twice because the compact "compare experiments" table repeats every completed experiment; scoping it to `table.table-selectable:not(.table-compact) tbody tr` fixed it and the delete spec passed 4/4 on its own before the full suite was re-run.
+
+**CI:** the `e2e` job in `.github/workflows/ci.yml` runs on `ubuntu-latest` (Python 3.13, Node 22, `npm ci && npm run build` in `frontend`, `npm ci` and `npx playwright install --with-deps chromium` in `e2e`, `npx playwright test`, and `e2e/test-results` uploaded as an artifact on failure, kept 7 days). **This workflow has never been executed on GitHub** — the repository has no remote yet — so the Linux/CI path is configured and YAML-validated only; the results above are from Windows.
+
+---
 
 ## 2. Launcher verification
 
@@ -131,7 +191,7 @@ After responsive CSS fixes (topbar wrapping, asset selector shrinking, pipeline 
 
 - **Audio playback was not judged by ear.** The player, stream URL and playhead logic were exercised for presence and state, but subjective output quality is not verified by an automated script.
 - Rendering was verified by screenshots at desktop and 390×844; other viewport sizes and browsers (Firefox, Safari, Edge-specific paths) were not individually swept.
-- The QA scripts are not committed; to reproduce these flows, either repeat them manually in the browser or port the scripts into a Playwright test suite (listed as remaining work in the final report).
+- The original QA scripts are not committed; to reproduce these flows, either repeat them manually in the browser or use the committed Playwright suite (section 1.3), which covers a subset of them.
 
 ### 3.3 Background job engine — API checks (live server, temporary data copy)
 
@@ -421,9 +481,12 @@ Storage usage reported: audio 0.34 MB, derived 1.71 MB, models 89.94 MB, dataset
 
 The background job engine checks (3.3–3.5), the speed/UI pass (3.6) and the route audit / search pass (3.7) ran against a temporary copy of this folder selected with `SONORA_DATA_DIR`, not against the real one, so the real `data/` was not changed by them and still shows the counts above. The jobs the speed pass queued were deleted afterwards, leaving the copy at its 6 jobs; the search pass created and deleted no jobs. The fourth pass (command palette and Workspace keyboard transport) ran against the same temporary copy and created and deleted nothing either: the palette's Import audio… check only opened (and cancelled) the file picker, Refresh library only re-read the lists, and New job… only opened the form; after the pass the copy still had 26 assets and 6 jobs. The fifth pass ran against the same copy: its browser run retried the failed training job `2cd2e6526f0f` (new job `55ae12d493fa`, `train_experiment`, “Train 'QA bad gamma' (svm_rbf)”), watched it run to `failed` again and then deleted it from the Job Center in the same run; the copy is back at 26 assets, 6 jobs, 23 pipeline runs, 8 experiments, 2 datasets and 2 pipelines, and the real `data/` still shows the counts above. The copy under `%TEMP%\sonora_qa` is disposable.
 
+The sixth pass (in-app deletion, model removal, committed E2E suite) kept the same discipline: every browser check ran against the copy under `%TEMP%\sonora_qa` and the Playwright suite used a throwaway directory under `%TEMP%` (`sonora-e2e-data` by default, deleted by its teardown). During the deletion browser check a baseline recording of the copy was deleted by mistake and restored from a copy made before the check (`qa_restore.py`, metadata rows plus audio file); the copy was then verified back at its baseline — 26 assets, 6 jobs, 2 datasets, 8 experiments, 43 job logs (plus 23 pipeline runs, 7 speech runs, 4 classification runs, 2 pipelines and 1 benchmark) — with the QA Whisper and YAMNet models left installed. The real `data/` directory was not written to: after the pass, no file under it had a modification time from the preceding two hours.
+
 ## 5. Honest interpretation of results
 
-- **72 + 87 passing tests** show that the DSP maths, API contracts, ML pipeline, job engine and helper logic behave as specified. They do not prove numerical correctness against an external oracle beyond the specific properties tested (FFT vs DFT, known sine frequencies, duration preservation, alignment counts, etc.).
+- **78 + 112 + 9 passing tests** show that the DSP maths, API contracts, ML pipeline, job engine, helper logic, React timers/copy fallback/error boundary and the main browser flows (deletion, job failure → retry → delete, mobile drawer, shell navigation) behave as specified. They do not prove numerical correctness against an external oracle beyond the specific properties tested (FFT vs DFT, known sine frequencies, duration preservation, alignment counts, etc.).
+- **The Playwright suite is a smoke suite, and the CI workflow has never run on GitHub.** The 9 E2E tests passed on Windows against the built app in 24.5 s with a throwaway data directory; the `e2e` job in `.github/workflows/ci.yml` (Ubuntu, Python 3.13, Node 22) is configured for the same commands but the repository has no remote yet, so nothing in the workflow — pytest on Windows, Vitest/build on Ubuntu, the E2E job or Dependabot — has actually been executed by GitHub Actions. The Playwright tests do not play audio and never install Whisper/YAMNet (the CI job installs core requirements only), so model install/uninstall is covered by pytest and the QA runs above, not by the committed E2E suite.
 - **100% accuracy on synthetic tones is not an accuracy claim about real audio.** It is a pipeline sanity check on a trivially separable dataset with an 8-item test split. No confidence intervals exist.
 - **YAMNet and Whisper outputs are model outputs**, reproduced here as observed with the named model sizes; YAMNet scores are uncalibrated AudioSet sigmoids and Whisper's `avg_logprob` is not an accuracy measure.
 - **One short English clip and one 6-item synthetic-style ZIP** are smoke tests, not benchmarks of accuracy, speed or robustness. Long recordings, unusual formats, corrupted files and non-English speech were not exhaustively tested.

@@ -17,7 +17,8 @@ const JobCenter = lazy(() => import("./pages/JobCenter").then((m) => ({ default:
 const Datasets = lazy(() => import("./pages/Datasets").then((m) => ({ default: m.Datasets })));
 const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+// Exported for the component tests. `onReload` lets a test observe the Reload button without a real navigation.
+export class ErrorBoundary extends Component<{ children: ReactNode; onReload?: () => void }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) {
     return { error };
@@ -35,7 +36,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
             <button type="button" className="btn btn-primary" onClick={() => this.setState({ error: null })}>
               <span>Try again</span>
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => window.location.reload()}>
+            <button type="button" className="btn btn-ghost" onClick={this.props.onReload ?? (() => window.location.reload())}>
               <span>Reload page</span>
             </button>
           </div>

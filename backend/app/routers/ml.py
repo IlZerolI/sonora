@@ -37,6 +37,12 @@ def get_dataset(dataset_id: str) -> dict[str, Any]:
     return ml_service.get_dataset(dataset_id, include_manifest=True)
 
 
+@router.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str) -> dict[str, Any]:
+    """Delete a dataset folder and record. Refused with 409 while experiments or an active training job use it."""
+    return ml_service.delete_dataset(dataset_id)
+
+
 @router.get("/experiments")
 def list_experiments(dataset_id: str | None = None, limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
     items = ml_service.list_experiments(dataset_id=dataset_id, limit=limit)
@@ -55,6 +61,12 @@ def train(request: ExperimentRequest) -> dict[str, Any]:
 @router.get("/experiments/{experiment_id}")
 def get_experiment(experiment_id: str) -> dict[str, Any]:
     return ml_service.get_experiment(experiment_id)
+
+
+@router.delete("/experiments/{experiment_id}")
+def delete_experiment(experiment_id: str) -> dict[str, Any]:
+    """Delete an experiment record and its exported model artifact folder."""
+    return ml_service.delete_experiment(experiment_id)
 
 
 @router.post("/experiments/{experiment_id}/reproduce", status_code=201)

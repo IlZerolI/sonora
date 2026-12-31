@@ -21,6 +21,12 @@ def install() -> dict[str, Any]:
     return classification_service.install_model()
 
 
+@router.delete("/models")
+def uninstall() -> dict[str, Any]:
+    """Remove the downloaded YAMNet model files from data/models/yamnet."""
+    return classification_service.uninstall_model()
+
+
 @router.post("/classify/{asset_id}")
 def classify(asset_id: str, request: ClassifyRequest | None = None) -> dict[str, Any]:
     req = request or ClassifyRequest()

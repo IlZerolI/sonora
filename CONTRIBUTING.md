@@ -48,6 +48,8 @@ Vite's dev server proxies `/api` to `127.0.0.1:8000`; the backend serves `fronte
 - Put numeric formatting in `src/lib/format.ts` and colour selection in `src/lib/color.ts` instead of duplicating `toFixed` logic in pages. Units and caveats belong next to the numbers, not only in tooltips: label estimates, uncalibrated scores, synthetic datasets and out-of-domain predictions.
 - `tsc -b` is strict with `noUnusedLocals` and `noUnusedParameters`; the build fails on unused code.
 - Icons are `lucide-react`; charts are custom SVG/HTML in `src/components/charts.tsx`; waveform and spectrogram are canvas components.
+- Delete/uninstall prompts and result summaries live in `src/lib/library.ts` so every page words them the same way; keep new helpers there (or in another `src/lib/` module) with tests. Destructive buttons ask with the native `window.confirm` first, and 409 `resource_in_use` responses are shown inline (`.inline-error`, `role="alert"`), not as a generic failure.
+- Vitest's default environment is `node` (pure helpers). A component test that needs the DOM opts in per file with `// @vitest-environment jsdom` as its first line, imports `@testing-library/jest-dom/vitest` explicitly and calls `cleanup` in `afterEach` (see `src/components/ui.test.tsx`).
 
 ## 4. How to add things
 
@@ -66,7 +68,7 @@ Add the type to `ANALYSIS_NODE_TYPES` in `pipeline_service.py`, handle it in `ru
 2. Service function with the logic.
 3. Thin router function in the matching `routers/*.py`; use `status_code=201` for creations and `FileResponse` for files.
 4. Typed method and response types in `frontend/src/api/`.
-5. Tests: happy path, invalid input (400 with a clear `detail`), missing id (404), model missing (409) where relevant.
+5. Tests: happy path, invalid input (400 with a clear `detail`), missing id (404), model missing (409) where relevant. If the resource can be deleted, test the refusal paths too (409 `resource_in_use` via `ResourceInUse`, with the blocking ids in `extra`) — `backend/tests/test_delete.py` is the template.
 6. Update `API.md` (table, parameters, response shape, endpoint index) and the docs map if needed.
 
 ### 4.4 A new ML model or metric
@@ -95,13 +97,16 @@ Background jobs are in-process worker threads that claim rows from the `jobs` ta
 ## 5. Tests and checks before you finish
 
 ```powershell
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q
-cd ..\frontend; npm test; npm run build
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q          # 78 tests
+cd ..\frontend; npm test; npm run build                          # 112 tests, tsc -b + vite build
+
+# end-to-end (after the frontend build above; first time only: npm ci and npx playwright install chromium)
+cd ..\e2e; npm ci; npm test                                       # 9 Playwright tests, ~25 s
 ```
 
 - Backend tests run against a temporary `SONORA_DATA_DIR` and must not depend on your installed models or real data.
-- Frontend tests are for pure helpers in `src/lib/`; add one whenever you add or change a helper.
-- For UI changes, run the app and walk the affected page in a browser at desktop width and at 390×844. Check the browser console for errors and the network tab for failed requests. If you add a browser test suite, make it runnable from `npm test` or a documented command.
+- Frontend tests: pure helpers in `src/lib/` get a Vitest test whenever they are added or changed; React behaviour that is testable without a browser (copy fallback, toast timers, the error boundary) gets a `jsdom` component test. Keep the default environment `node`.
+- For UI changes, run the app and walk the affected page in a browser at desktop width and at 390×844. Check the browser console for errors and the network tab for failed requests. Add or adjust a Playwright spec in `e2e/tests/` when the change touches a flow the suite already covers (deletion, the Job Center failure/retry/delete path, the mobile drawer and overflow, shell navigation, the command palette, the skip link). The suite starts its own backend on port 8137 with a throwaway data directory under `%TEMP%`; it never touches `data/`. `SONORA_E2E_URL` points it at an already running server instead (no wipe, no teardown).
 - Use `start.ps1 -NoBrowser -Port 8011` if port 8000 is taken.
 
 Update documentation in the same change:
@@ -113,6 +118,8 @@ Update documentation in the same change:
 | Dataset generation or import rules | `DATASETS.md` |
 | Endpoint or request/response field | `API.md`, `ARCHITECTURE.md` if flows change |
 | Background job type or job execution rules | `API.md` section 10, `ARCHITECTURE.md` section 7.8, `TESTING.md` if counts change |
+| Delete/uninstall behaviour or a new `resource_in_use` rule | `API.md` section 1 (error table and deletion rules) and the resource's section, `ARCHITECTURE.md` section 3, `README.md` (if user-visible), `TESTING.md` counts |
+| A new or changed Playwright flow | `TESTING.md` section 1.3 (spec table, test count, last result), `README.md` verification snapshot, `CHANGELOG.md` |
 | Storage layout, DB schema, new folder | `ARCHITECTURE.md`, `PRIVACY.md` |
 | Test counts, commands or observed results | `TESTING.md`, and the verification snapshot in `README.md` |
 | Anything user-visible | `README.md` |
@@ -125,7 +132,7 @@ Update documentation in the same change:
 - [ ] Errors name the problem and the next action; they use the `SonoraError` subclasses.
 - [ ] Files written by a request are new files; originals untouched. Paths containment-checked.
 - [ ] Slow new work can run as a background job with progress and cancellation checkpoints (4.7), and the job never downloads a model or deletes anything.
-- [ ] `pytest`, `npm test`, `npm run build` all pass.
+- [ ] `pytest`, `npm test`, `npm run build` all pass, and `npm test` in `e2e/` passes when the change touches something the Playwright suite covers (rebuild the frontend first).
 - [ ] Responsive check at 390 px and desktop; no console errors.
 - [ ] Docs updated as in the table above.
 

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { BrainCircuit, Database, FileArchive, FlaskConical, FolderOpen, Info, Upload } from "lucide-react";
+import { BrainCircuit, Database, FileArchive, FlaskConical, FolderOpen, Info, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "../api/client";
 import type { Dataset } from "../api/types";
 import { DistributionBars } from "../components/charts";
 import { PageHeader } from "../components/page";
 import { Badge, Button, Card, EmptyState, InlineError, KV, Notice, Spinner } from "../components/ui";
 import { formatClock } from "../lib/format";
+import { datasetDeletedMessage, deleteDatasetPrompt } from "../lib/library";
 import { useAsync } from "../lib/hooks";
 import { useApp } from "../state/AppContext";
 
@@ -15,12 +16,23 @@ export function Datasets() {
   const list = useAsync(() => api.datasets(), [nonce]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  // Keep the selection valid whenever a fresh list arrives: keep it if it still exists, otherwise
+  // fall back to the first dataset (or nothing). A deleted dataset can never be re-selected from stale data.
   useEffect(() => {
-    if (selectedId === null && list.data && list.data.items.length > 0) setSelectedId(list.data.items[0].id);
-  }, [list.data, selectedId]);
+    const data = list.data;
+    if (!data) return;
+    setSelectedId((current) => (current && data.items.some((item) => item.id === current) ? current : data.items[0]?.id ?? null));
+  }, [list.data]);
 
   const detail = useAsync(() => api.dataset(selectedId!), [selectedId, nonce], !!selectedId);
   const [dataset, setDataset] = useState<Dataset | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // A delete error belongs to the dataset it happened on; switching selection dismisses it.
+  useEffect(() => {
+    setDeleteError(null);
+  }, [selectedId]);
 
   // --- synthetic
   const [synName, setSynName] = useState("synthetic-tones");
@@ -88,6 +100,29 @@ export function Datasets() {
 
   // Prefer a freshly created/imported dataset object until the detail query catches up.
   const shown = dataset && dataset.id === selectedId ? dataset : detail.data && detail.data.id === selectedId ? detail.data : null;
+
+  // Deletes the shown dataset. The backend refuses with 409 while experiments trained on it still
+  // exist; that message names them and the user deletes those in ML Experiments first.
+  const removeDataset = async () => {
+    if (!shown || deleting) return;
+    if (!window.confirm(deleteDatasetPrompt(shown))) return;
+    const target = shown;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const result = await api.deleteDataset(target.id);
+      setDataset(null);
+      setSelectedId(null);
+      setNonce((value) => value + 1);
+      toast("success", datasetDeletedMessage(target.name, result));
+    } catch (err) {
+      const message = errorMessage(err);
+      setDeleteError(message);
+      toast("error", "Dataset delete failed: " + message);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="page-inner">
@@ -185,11 +220,12 @@ export function Datasets() {
           {selectedId && detail.loading && !shown && <Spinner label="Loading dataset…" />}
           {shown && (
             <>
+              {deleteError && <InlineError message={deleteError} onDismiss={() => setDeleteError(null)} />}
               <Card
                 title={shown.name}
                 icon={<Database size={16} />}
                 subtitle={shown.description || "No description"}
-                actions={<div className="btn-row wrap">{shown.is_synthetic ? <Badge tone="warn">synthetic · pipeline verification only</Badge> : <Badge tone="good">imported corpus</Badge>}<Badge tone="neutral">{shown.item_count} items · {shown.label_count} classes</Badge></div>}
+                actions={<div className="btn-row wrap">{shown.is_synthetic ? <Badge tone="warn">synthetic · pipeline verification only</Badge> : <Badge tone="good">imported corpus</Badge>}<Badge tone="neutral">{shown.item_count} items · {shown.label_count} classes</Badge><Button size="sm" variant="danger" icon={<Trash2 size={13} />} busy={deleting} disabled={deleting} onClick={() => void removeDataset()}>Delete dataset</Button></div>}
               >
                 {shown.provenance_note && <Notice tone={shown.is_synthetic ? "warn" : "info"} title={shown.is_synthetic ? "Synthetic provenance" : "Provenance"}>{shown.provenance_note}</Notice>}
                 <dl className="kv-list kv-2col">
@@ -251,7 +287,7 @@ export function Datasets() {
               ))}
             </ul>
           )}
-          <p className="inline-note small">Datasets cannot be deleted from the interface in this version. Their folders live under <span className="mono">data/datasets</span> and their rows in <span className="mono">data/sonora.db</span>.</p>
+          <p className="inline-note small">Deleting a dataset removes its folder under <span className="mono">data/datasets</span> (audio, manifest and cached features) and its database row. A dataset that experiments still use must have those experiments deleted first.</p>
         </Card>
       </div>
     </div>

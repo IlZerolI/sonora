@@ -21,6 +21,12 @@ def install(size: str) -> dict[str, Any]:
     return speech_service.install_model(size)
 
 
+@router.delete("/models/{size}")
+def uninstall(size: str) -> dict[str, Any]:
+    """Remove a downloaded Whisper model folder from data/models/whisper."""
+    return speech_service.uninstall_model(size)
+
+
 @router.post("/transcribe/{asset_id}")
 def transcribe(asset_id: str, request: SpeechRequest | None = None) -> dict[str, Any]:
     req = request or SpeechRequest()

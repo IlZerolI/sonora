@@ -42,6 +42,12 @@ def get_audio_file(asset_id: str, download: bool = Query(default=False)) -> File
     return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
+@router.delete("/{asset_id}")
+def delete_audio(asset_id: str) -> dict[str, Any]:
+    """Permanently delete a recording, every derived version of it and the transcripts/classification runs attached to them."""
+    return audio_service.delete_asset(asset_id)
+
+
 @router.get("/{asset_id}/waveform")
 def get_waveform(asset_id: str, buckets: int = Query(default=1600, ge=32, le=8000)) -> dict[str, Any]:
     return analysis_service.waveform(asset_id, buckets=buckets)

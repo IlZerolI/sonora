@@ -27,6 +27,7 @@ The sizes are real model directories, not UI placeholders: the install button ca
 2. Weights: **Settings → Models → Install** for tiny/base/small. The download goes to `data/models/whisper/<size>` and is the only network request for this feature.
 3. First transcription loads the model with `WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=0, local_files_only=True)`. `local_files_only=True` guarantees that a transcription request can never trigger a download.
 4. At most one Whisper size is kept resident; loading another clears the previous one. The first request after a restart pays the load time.
+5. **Removal:** **Settings → Models → Remove** (or `DELETE /api/speech/models/{size}`) deletes `data/models/whisper/<size>`, drops the resident copy of that size and keeps every saved transcript. Uninstalling never touches the `faster-whisper` runtime package, and a size that is not installed returns 404.
 
 ### Request behaviour
 - `POST /api/speech/transcribe/{asset_id}` accepts `model_size` (tiny | base | small), `language` (optional; `auto` or omitted = detect), `beam_size` 1–10 (default 5) and `word_timestamps` (default false).
@@ -63,6 +64,7 @@ The sizes are real model directories, not UI placeholders: the install button ca
 - **Settings → Models → Install YAMNet**, or `POST /api/classification/models/install`. Files download to `data/models/yamnet/`; nothing is fetched at startup, and inference never downloads.
 - The install checks that the ONNX file exceeds 10 MB before the model is considered present. Partial downloads are removed on failure. The labels CSV is parsed into class index → AudioSet mid and display name.
 - A missing model produces HTTP 409 with the message “YAMNet model is not installed. Open Settings > Models and press Install (~16 MB).” The UI turns that into the install prompt.
+- **Removal:** **Settings → Models → Remove** (or `DELETE /api/classification/models`) deletes `data/models/yamnet` — an incomplete download can be removed too — forgets the in-memory ONNX session and keeps every saved classification run. Removing when nothing is installed returns 404; files that cannot be deleted return 409 `resource_in_use`.
 
 ### Inference
 1. Mono mix, resample to 16 kHz if needed, replace non-finite samples, normalise to 0.98 only if peak > 1.0.
@@ -139,6 +141,8 @@ Each completed experiment stores:
 **Reproduce** (`POST /api/ml/experiments/{id}/reproduce`) re-runs training from the stored config on the same dataset. Same dataset, seed, splits, features and library versions produce an identical model and metrics; a new experiment row is created and linked through `reproduced_from`. If the dataset directory or its cache has been removed, reproduction fails with a clear message rather than inventing results.
 
 **Predict** (`POST /api/ml/experiments/{id}/predict/{asset_id}`) loads the artifact, computes the same feature vector for one recording, and returns the predicted label and every class's `predict_proba` score, sorted descending.
+
+**Delete** (`DELETE /api/ml/experiments/{id}`, **Delete experiment** in ML Experiments) removes the experiment row and its `data/experiments/<id>` folder, artifact included; it works for failed experiments that never produced an artifact. Other experiments (including ones reproduced from it, which keep their `reproduced_from` id as history) and the dataset are not touched. A dataset that is still referenced by at least one experiment cannot be deleted (`DELETE /api/ml/datasets/{id}` returns 409 `resource_in_use` with the blocking `experiment_ids`); delete those experiments first.
 
 ### 3.6 Caveats you should rely on
 - **The built-in synthetic datasets are for validating the pipeline, not for measuring real-world accuracy.** Tone-vs-tone classification is easy; 100% test accuracy on a synthetic dataset says the features, split and fitting work, not that the model is useful on speech, music or environmental sound.

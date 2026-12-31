@@ -5,6 +5,7 @@ import { DistributionBars } from "../components/charts";
 import { PageHeader } from "../components/page";
 import { Badge, Button, Card, InlineError, KV, Notice, Spinner } from "../components/ui";
 import { formatBytes, formatClock, formatNumber } from "../lib/format";
+import { uninstallModelPrompt } from "../lib/library";
 import { useApp } from "../state/AppContext";
 
 function mbToBytes(mb: number): number {
@@ -14,6 +15,7 @@ function mbToBytes(mb: number): number {
 export function Settings() {
   const { system, systemError, refreshSystem, refreshAssets, toast, navigate, uploadFile, uploading } = useApp();
   const [installing, setInstalling] = useState<string | null>(null);
+  const [uninstalling, setUninstalling] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [retention, setRetention] = useState<number | null>(24);
   const [savingRetention, setSavingRetention] = useState(false);
@@ -63,6 +65,44 @@ export function Settings() {
       toast("error", "YAMNet installation failed: " + message);
     } finally {
       setInstalling(null);
+    }
+  };
+
+  // Removes a downloaded model from data/models after an explicit confirmation. Saved transcripts
+  // and classification runs stay; the model can be installed again later.
+  const removeSpeech = async (id: string, installedMb: number) => {
+    if (uninstalling !== null) return;
+    if (!window.confirm(uninstallModelPrompt("whisper-" + id, installedMb))) return;
+    setUninstalling("speech:" + id);
+    setModelError(null);
+    try {
+      const result = await api.uninstallSpeechModel(id);
+      toast("success", "Removed whisper-" + id + " (" + formatNumber(result.freed_mb, 1) + " MB freed). Saved transcripts are kept; you can install it again any time.");
+      await refreshSystem();
+    } catch (err) {
+      const message = errorMessage(err);
+      setModelError(message);
+      toast("error", "Could not remove whisper-" + id + ": " + message);
+    } finally {
+      setUninstalling(null);
+    }
+  };
+
+  const removeYamnet = async (installedMb: number) => {
+    if (uninstalling !== null) return;
+    if (!window.confirm(uninstallModelPrompt("YAMNet", installedMb))) return;
+    setUninstalling("yamnet");
+    setModelError(null);
+    try {
+      const result = await api.uninstallClassificationModel();
+      toast("success", "Removed YAMNet (" + formatNumber(result.freed_mb, 1) + " MB freed). Saved classification runs are kept; you can install it again any time.");
+      await refreshSystem();
+    } catch (err) {
+      const message = errorMessage(err);
+      setModelError(message);
+      toast("error", "Could not remove YAMNet: " + message);
+    } finally {
+      setUninstalling(null);
     }
   };
 
@@ -190,7 +230,7 @@ export function Settings() {
       <Card
         title="Models"
         icon={<Boxes size={16} />}
-        subtitle="Optional local models. Nothing is downloaded until you press Install; each button shows the approximate download size."
+        subtitle="Optional local models. Nothing is downloaded until you press Install; each button shows the approximate download size, and installed models can be removed to reclaim space."
         actions={<Badge tone="neutral">stored under data/models</Badge>}
       >
         {modelError && <InlineError message={modelError} onDismiss={() => setModelError(null)} />}
@@ -206,9 +246,12 @@ export function Settings() {
               <p className="mono dim small break">{model.path}</p>
               <div className="model-foot">
                 {model.installed ? (
-                  <span className="dim small">Ready offline. {model.installed_size_mb > 0 ? "Measured size " + formatNumber(model.installed_size_mb, 1) + " MB." : ""}</span>
+                  <>
+                    <span className="dim small">Ready offline. {model.installed_size_mb > 0 ? "Measured size " + formatNumber(model.installed_size_mb, 1) + " MB." : ""}</span>
+                    <Button size="sm" variant="danger" icon={<Trash2 size={13} />} busy={uninstalling === "speech:" + model.id} disabled={uninstalling !== null || installing !== null} onClick={() => void removeSpeech(model.id, model.installed_size_mb)}>Remove</Button>
+                  </>
                 ) : (
-                  <Button size="sm" icon={<Download size={13} />} busy={installing === "speech:" + model.id} disabled={!system.models.speech.backend_installed || installing !== null} onClick={() => void installSpeech(model.id)}>
+                  <Button size="sm" icon={<Download size={13} />} busy={installing === "speech:" + model.id} disabled={!system.models.speech.backend_installed || installing !== null || uninstalling !== null} onClick={() => void installSpeech(model.id)}>
                     Install whisper-{model.id} (~{model.download_estimate_mb} MB)
                   </Button>
                 )}
@@ -235,9 +278,12 @@ export function Settings() {
             <p className="mono dim small break">{system.models.classification.model_path}</p>
             <div className="model-foot">
               {system.models.classification.installed ? (
-                <span className="dim small">Ready offline. Files {system.models.classification.files_ok ? "verified" : "incomplete — reinstall recommended"}.</span>
+                <>
+                  <span className="dim small">Ready offline. Files {system.models.classification.files_ok ? "verified" : "incomplete — reinstall recommended"}.</span>
+                  <Button size="sm" variant="danger" icon={<Trash2 size={13} />} busy={uninstalling === "yamnet"} disabled={uninstalling !== null || installing !== null} onClick={() => void removeYamnet(system.models.classification.installed_size_mb)}>Remove</Button>
+                </>
               ) : (
-                <Button size="sm" icon={<Download size={13} />} busy={installing === "yamnet"} disabled={!system.models.classification.runtime_installed || installing !== null} onClick={() => void installYamnet()}>
+                <Button size="sm" icon={<Download size={13} />} busy={installing === "yamnet"} disabled={!system.models.classification.runtime_installed || installing !== null || uninstalling !== null} onClick={() => void installYamnet()}>
                   Install YAMNet (~{system.models.classification.size_mb_approx} MB)
                 </Button>
               )}
@@ -249,7 +295,7 @@ export function Settings() {
           <KV label="Source">{system.models.classification.source} · upstream {system.models.classification.upstream}</KV>
         </dl>
         <Notice tone="info" title="Model downloads are explicit">
-          SONORA never downloads models in the background. Pressing Install fetches only the chosen model into this project's data/models folder, verifies the files and reports the measured size. After that, all inference runs offline on CPU.
+          SONORA never downloads models in the background. Pressing Install fetches only the chosen model into this project's data/models folder, verifies the files and reports the measured size. After that, all inference runs offline on CPU. Remove deletes those files again; saved transcripts and classification runs are kept.
         </Notice>
       </Card>
 

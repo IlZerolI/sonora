@@ -29,7 +29,19 @@ Errors return a JSON body with `detail` (human-readable, names the concrete prob
 | 409 | `model_unavailable` | Required optional runtime/model is not installed, or inference failed at runtime |
 | 409 | `job_conflict` | Cancelling a job that already finished, deleting a job that is still pending or running, or retrying a job that is still pending or running |
 | 409 | `job_duplicate` | `POST /api/jobs` with `dedupe` enabled while an identical job is pending or running, or a retry whose identical job is still active; the message names the existing job id |
+| 409 | `resource_in_use` | A delete or uninstall was refused because the resource is still in use: an active job references the recording (or one of its derived versions) or the dataset, a dataset is still referenced by experiments, or a file/folder could not be removed from disk |
 | 422 | — | FastAPI/Pydantic request validation (standard `{"detail": [...]}` body, no `code`) |
+
+A 409 `resource_in_use` body can carry extra keys next to `detail` and `code`: `job_ids` (active jobs that block a recording or dataset delete), `experiment_ids` and `experiment_count` (experiments that still use a dataset), or `failed_asset_id` (a recording whose file could not be removed; the error message names it and the delete can be retried after the file is released).
+
+**Deletion rules in one place:**
+
+- Deleting is permanent; there is no trash. The UI asks for confirmation first.
+- **Recordings** cascade: deleting a recording also deletes every version derived from it (processed audio, pipeline outputs — anything whose `parent_id` chain leads back to it) and the speech and classification runs attached to any of those recordings. Job history and pipeline-run history are kept (they are history, not data). The delete is refused with 409 while a queued or running job of a recording-referencing type (`transcribe`, `classify`, `batch_analysis`, `pipeline`) references any recording in that tree.
+- **Datasets** are refused with 409 while any experiment references them, or while a `train_experiment` job is queued or running for them. Delete the experiments first.
+- **Experiments** can always be deleted (completed or failed); the artifact folder goes with the record. Reproduced experiments and the dataset are not touched.
+- **Models** are removed from disk; the in-memory copy is dropped, and saved transcripts / classification runs are kept. Uninstalling something that is not installed is 404.
+- **Pipelines** and finished **jobs** keep their existing delete endpoints. Speech/classification runs, pipeline runs and benchmarks have no individual delete endpoint.
 
 Note: `GET /api/bosnian/benchmarks/{id}` raises a 400 (`bad_request`) when the id is unknown, and `GET /api/ml/experiments/{id}/artifact` returns 400 if the artifact file is missing.
 
@@ -58,6 +70,19 @@ Note: `GET /api/bosnian/benchmarks/{id}` raises a 400 (`bad_request`) when the i
 | GET | `/api/audio/{id}/waveform?buckets=1600` | Peak envelope for the waveform view. `buckets` 32–8000 (default 1600). Returns `asset_id, sample_rate, duration, channels_count`, `buckets, num_samples` and `channels`: one entry per channel with `min`, `max` and `rms` arrays of length `buckets` (clamped down to the sample count for very short files) |
 | GET | `/api/audio/{id}/download-info` | `{download_url, media_type, note}` |
 | POST | `/api/audio/{id}/process` | Apply an operation chain to a **copy**; returns the new derived asset, per-step logs and a comparison (see below) |
+| DELETE | `/api/audio/{id}` | Permanently deletes the recording, every version derived from it and the speech/classification runs attached to them. 404 for an unknown id; 409 `resource_in_use` while an active job uses any recording in the tree or a file cannot be removed. Returns `{deleted: true, id, name, deleted_asset_ids, assets_deleted, speech_runs_deleted, classification_runs_deleted, freed_bytes, files_missing, note}`. Files are removed before the database rows, so a failed delete leaves the records intact |
+
+`DELETE /api/audio/{id}` example response:
+
+```json
+{
+  "deleted": true, "id": "60cbbb8555e7", "name": "take-1",
+  "deleted_asset_ids": ["60cbbb8555e7", "a1b2c3d4e5f6"],
+  "assets_deleted": 2, "speech_runs_deleted": 1, "classification_runs_deleted": 0,
+  "freed_bytes": 480000, "files_missing": 0,
+  "note": "Audio files and the transcripts/classification results attached to them were removed."
+}
+```
 
 ### 3.1 Upload rules
 Accepted extensions: `.wav, .mp3, .flac, .ogg, .m4a, .aac, .aif, .aiff`. Maximum size: `SONORA_MAX_UPLOAD_MB` (default 200 MB). The upload is streamed to `data/tmp` in 1 MB chunks, rejected as soon as it exceeds the limit, then moved to `data/audio/`. A file whose container cannot be probed or decoded is rejected with 400 and both temp and final files are removed. The original file is never rewritten.
@@ -137,6 +162,7 @@ Example: `GET /api/audio/{id}/stats?noise_start_s=0&noise_end_s=0.5`.
 | --- | --- | --- | --- |
 | GET | `/status` | — | Runtime and model status: `id, name, provider, backend_installed, backend_version, runtime_version, license, source, installed, models[]` (per size: `id, size_mb_approx, params, note, installed, installed_size_mb, download_estimate_mb, path`), `languages, notes` |
 | POST | `/models/{size}/install` | `size` = tiny, base or small | Runs faster-whisper's `download_model` into `data/models/whisper/<size>`. Blocks until done (tens of seconds to minutes). 409 when the faster-whisper runtime is not installed. Returns the updated status |
+| DELETE | `/models/{size}` | `size` = tiny, base or small | Removes `data/models/whisper/<size>` and drops the in-memory model. 400 for an unknown size, 404 when it is not installed, 409 `resource_in_use` if the files cannot be removed. Saved transcripts are kept. Returns `{uninstalled: true, size, freed_mb, status}` |
 | POST | `/transcribe/{asset_id}` | Body optional: `{ "model_size": "tiny", "language": null, "beam_size": 5, "word_timestamps": false }` | 409 if the model size is not installed; 400 for a recording under 0.1 s; 400 if `model_size` is not tiny/base/small. Returns the saved run |
 | GET | `/runs?asset_id=&limit=30` | — | Run summaries (segments stripped), newest first |
 | GET | `/runs/{run_id}` | — | Full run including `segments` (with `words` when requested) and `confidence_note` |
@@ -165,6 +191,7 @@ Transcription response:
 | --- | --- | --- | --- |
 | GET | `/status` | — | YAMNet status: `id, name, provider, runtime_installed, runtime_version, installed, files_ok, model_path, size_mb_approx, installed_size_mb, labels_count, license, source, upstream, meta, notes` |
 | POST | `/models/install` | — | Downloads `yamnet.onnx` + `yamnet_class_map.csv` into `data/models/yamnet/` and writes `meta.json` with SHA-256 digests. 409 if onnxruntime is missing. Returns status |
+| DELETE | `/models` | — | Removes `data/models/yamnet` (an incomplete download can be removed too) and forgets the in-memory session. 404 when it is not installed, 409 `resource_in_use` if the files cannot be removed. Saved classification runs are kept. Returns `{uninstalled: true, freed_mb, status}` |
 | POST | `/classify/{asset_id}` | Body optional: `{ "top_k": 5, "timeline": true, "window_s": 0.975, "hop_s": 0.48 }` — ranges: `top_k` 1–12, `window_s` 0.1–10, `hop_s` 0.05–10 | 409 before touching the asset if the model is missing; 400 if the runtime fails on the model. Persists a run. Returns the run result |
 | GET | `/runs?asset_id=&limit=20` | — | Saved runs, newest first |
 
@@ -229,9 +256,11 @@ Evaluation response:
 | POST | `/datasets/synthetic` | `{ "name": "…", "description": "", "source": "synthetic", "samples_per_class": 24, "seed": 1337 }` (`samples_per_class` 8–200) | **201** with the dataset including `items`. See [DATASETS.md](DATASETS.md) |
 | POST | `/datasets/import` | Multipart: `file` (ZIP, required), `name` (optional), `description` (optional) | **201** with the dataset. 400 for every ZIP rule violation |
 | GET | `/datasets/{dataset_id}` | — | Dataset detail with `items` (manifest) |
+| DELETE | `/datasets/{dataset_id}` | — | Deletes the dataset folder (audio, manifest, cached features) and its record. 409 `resource_in_use` while any experiment references it (`experiment_ids`, `experiment_count`) or a `train_experiment` job is active (`job_ids`); 404 for an unknown id. Returns `{deleted: true, id, name, files_removed, freed_bytes, note}` |
 | GET | `/experiments?dataset_id=&limit=100` | `limit` 1–500 | `{items, count}` |
 | POST | `/experiments` | Body below | **201** with the completed experiment |
 | GET | `/experiments/{experiment_id}` | — | Experiment including `config` and `results` |
+| DELETE | `/experiments/{experiment_id}` | — | Deletes the experiment record and its artifact folder (completed or failed). Other experiments and the dataset are not touched; 409 `resource_in_use` if the folder cannot be removed. Returns `{deleted: true, id, name, freed_bytes, note}`; the artifact endpoint then returns 404 |
 | POST | `/experiments/{experiment_id}/reproduce` | — | **201** with a new experiment trained from the stored config (`config.reproduced_from` links back). 400 if the original is not completed |
 | GET | `/experiments/{experiment_id}/artifact` | — | `model.joblib` as a download |
 | POST | `/experiments/{experiment_id}/predict/{asset_id}` | — | `{experiment_id, asset_id, predicted_label, scores: [{label, score}], feature_dimension, note}` |
@@ -502,6 +531,7 @@ GET    /api/audio/{asset_id}
 GET    /api/audio/{asset_id}/file
 GET    /api/audio/{asset_id}/waveform
 POST   /api/audio/{asset_id}/process
+DELETE /api/audio/{asset_id}
 GET    /api/audio/{asset_id}/download-info
 POST   /api/audio/{asset_id}/filter-response
 GET    /api/audio/{asset_id}/stats
@@ -512,12 +542,14 @@ GET    /api/audio/{asset_id}/segments
 
 GET    /api/speech/status
 POST   /api/speech/models/{size}/install
+DELETE /api/speech/models/{size}
 POST   /api/speech/transcribe/{asset_id}
 GET    /api/speech/runs
 GET    /api/speech/runs/{run_id}
 
 GET    /api/classification/status
 POST   /api/classification/models/install
+DELETE /api/classification/models
 POST   /api/classification/classify/{asset_id}
 GET    /api/classification/runs
 
@@ -532,9 +564,11 @@ GET    /api/ml/datasets
 POST   /api/ml/datasets/synthetic
 POST   /api/ml/datasets/import
 GET    /api/ml/datasets/{dataset_id}
+DELETE /api/ml/datasets/{dataset_id}
 GET    /api/ml/experiments
 POST   /api/ml/experiments
 GET    /api/ml/experiments/{experiment_id}
+DELETE /api/ml/experiments/{experiment_id}
 POST   /api/ml/experiments/{experiment_id}/reproduce
 GET    /api/ml/experiments/{experiment_id}/artifact
 POST   /api/ml/experiments/{experiment_id}/predict/{asset_id}

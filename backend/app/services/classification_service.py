@@ -11,6 +11,7 @@ import csv
 import hashlib
 import importlib.metadata
 import json
+import shutil
 import threading
 import urllib.request
 import uuid
@@ -22,7 +23,7 @@ import numpy as np
 from .. import config
 from ..core import dsp
 from ..db import db, row_to_dict, utcnow
-from ..errors import BadRequest, JobCancelled, ModelUnavailable, NotFound
+from ..errors import BadRequest, JobCancelled, ModelUnavailable, NotFound, ResourceInUse
 from . import audio_service
 
 # Optional reporting hooks used by the background job engine. Synchronous callers leave them as None.
@@ -150,6 +151,34 @@ def install_model() -> dict[str, Any]:
         }
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return {"installed": True, "status": model_status()}
+
+
+def uninstall_model() -> dict[str, Any]:
+    """Delete the downloaded YAMNet files (data/models/yamnet) and forget the in-memory session.
+
+    Saved classification runs are kept. An incomplete or half-downloaded folder can be removed too.
+    """
+    global _SESSION, _LABELS
+    target = _dir()
+    with _LOCK:
+        if not target.exists():
+            raise NotFound("The YAMNet model is not installed, so there is nothing to remove.")
+        _SESSION = None
+        _LABELS = None
+        freed_mb = 0.0
+        for item in target.rglob("*"):
+            try:
+                if item.is_file():
+                    freed_mb += item.stat().st_size / (1024 * 1024)
+            except OSError:
+                continue
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            raise ResourceInUse(
+                f"Could not remove the YAMNet model files: {exc}. Stop any running classification and try again."
+            ) from exc
+    return {"uninstalled": True, "freed_mb": round(freed_mb, 2), "status": model_status()}
 
 
 def _load() -> tuple[Any, list[dict[str, Any]]]:

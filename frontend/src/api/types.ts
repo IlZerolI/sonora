@@ -846,3 +846,47 @@ export type JobRequest =
   | { type: "train_experiment"; params: TrainJobParams; dedupe?: boolean }
   | { type: "batch_analysis"; params: BatchAnalysisJobParams; dedupe?: boolean }
   | { type: "pipeline"; params: PipelineJobParams; dedupe?: boolean };
+
+// --- destructive action results -------------------------------------------------
+export interface DeleteAssetResult {
+  deleted: boolean;
+  id: string;
+  name: string;
+  deleted_asset_ids: string[];
+  assets_deleted: number;
+  speech_runs_deleted: number;
+  classification_runs_deleted: number;
+  freed_bytes: number;
+  files_missing: number;
+  note: string;
+}
+
+export interface DeleteDatasetResult {
+  deleted: boolean;
+  id: string;
+  name: string;
+  files_removed: number;
+  freed_bytes: number;
+  note: string;
+}
+
+export interface DeleteExperimentResult {
+  deleted: boolean;
+  id: string;
+  name: string;
+  freed_bytes: number;
+  note: string;
+}
+
+export interface UninstallSpeechResult {
+  uninstalled: boolean;
+  size: string;
+  freed_mb: number;
+  status: SpeechStatus;
+}
+
+export interface UninstallClassificationResult {
+  uninstalled: boolean;
+  freed_mb: number;
+  status: ClassificationStatus;
+}

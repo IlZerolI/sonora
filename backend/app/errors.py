@@ -55,6 +55,13 @@ class DuplicateJob(JobConflict):
         )
 
 
+class ResourceInUse(SonoraError):
+    """The resource is still referenced by other records, an active job, or a file that cannot be removed (409)."""
+
+    status_code = 409
+    code = "resource_in_use"
+
+
 class JobCancelled(Exception):
     """Internal control-flow signal raised inside a job handler when cancellation is requested.
 

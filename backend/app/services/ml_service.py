@@ -41,7 +41,8 @@ from sklearn.svm import SVC
 from .. import config
 from ..core import audio_io, dsp
 from ..db import db, row_to_dict, utcnow
-from ..errors import BadRequest, JobCancelled, NotFound
+from ..errors import BadRequest, JobCancelled, NotFound, ResourceInUse
+from .job_service import active_jobs_referencing
 
 # Optional reporting hooks used by the background job engine. Synchronous callers leave them as None.
 ProgressFn = Callable[[float, str | None], None]
@@ -105,6 +106,76 @@ def get_dataset(dataset_id: str, include_manifest: bool = False) -> dict[str, An
     if row is None:
         raise NotFound(f"Dataset '{dataset_id}' was not found.")
     return _dataset_dict(row, include_manifest=include_manifest)
+
+
+def _dataset_folder(dataset_id: str) -> Path:
+    """Resolved folder of a dataset, guaranteed to sit inside the datasets directory."""
+    root = config.DATASET_DIR.resolve()
+    folder = (config.DATASET_DIR / dataset_id).resolve()
+    if folder == root or not folder.is_relative_to(root):
+        raise BadRequest("Dataset folder escapes the datasets directory.")
+    return folder
+
+
+def _tree_bytes(path: Path) -> tuple[int, int]:
+    """(bytes, files) currently stored under `path`; missing folders count as empty."""
+    if not path.exists():
+        return 0, 0
+    total = 0
+    files = 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file():
+                total += item.stat().st_size
+                files += 1
+        except OSError:
+            continue
+    return total, files
+
+
+def delete_dataset(dataset_id: str) -> dict[str, Any]:
+    """Permanently remove a dataset's audio, manifest, feature cache and database record.
+
+    Refused with 409 while experiments trained on the dataset exist, or while a training job is
+    queued or running for it, so no experiment is ever left pointing at missing files.
+    """
+    dataset = get_dataset(dataset_id)
+    with db() as conn:
+        experiments = conn.execute("SELECT id, name FROM experiments WHERE dataset_id = ? ORDER BY created_at, id", (dataset_id,)).fetchall()
+    if experiments:
+        names = ", ".join(f"'{row['name']}'" for row in experiments[:3]) + (f" and {len(experiments) - 3} more" if len(experiments) > 3 else "")
+        raise ResourceInUse(
+            f"Dataset '{dataset['name']}' is used by {len(experiments)} experiment(s): {names}. "
+            "Delete those experiments in ML Experiments first, then delete the dataset.",
+            extra={"experiment_ids": [row["id"] for row in experiments], "experiment_count": len(experiments)},
+        )
+    blockers = active_jobs_referencing(dataset_id, ("train_experiment",))
+    if blockers:
+        listed = ", ".join(f"'{job['title']}' ({job['id']})" for job in blockers[:3])
+        raise ResourceInUse(
+            f"Dataset '{dataset['name']}' is still used by an active training job: {listed}. "
+            "Wait for it to finish or cancel it in the Job Center first.",
+            extra={"job_ids": [job["id"] for job in blockers]},
+        )
+    folder = _dataset_folder(dataset_id)
+    freed, files_removed = _tree_bytes(folder)
+    if folder.exists():
+        try:
+            shutil.rmtree(folder)
+        except OSError as exc:
+            raise ResourceInUse(
+                f"Could not remove the dataset folder for '{dataset['name']}': {exc}. Close any program using its files and try again."
+            ) from exc
+    with db() as conn:
+        conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+    return {
+        "deleted": True,
+        "id": dataset_id,
+        "name": dataset["name"],
+        "files_removed": files_removed,
+        "freed_bytes": freed,
+        "note": "The dataset folder (audio, manifest and cached features) and its database record were removed.",
+    }
 
 
 def _register_dataset(dataset_id: str, name: str, description: str, source: str, items: list[dict[str, str]]) -> dict[str, Any]:
@@ -538,6 +609,36 @@ def experiment_artifact_path(experiment_id: str) -> Path:
     if not path.is_file():
         raise NotFound("Model artifact file is missing from storage.")
     return path
+
+
+def delete_experiment(experiment_id: str) -> dict[str, Any]:
+    """Permanently remove an experiment record and its artifact folder (model.joblib, config.json).
+
+    The dataset it was trained on is not touched, and other experiments that were reproduced from
+    it keep their history. If the artifact cannot be removed the record is left intact.
+    """
+    experiment = get_experiment(experiment_id)
+    root = config.EXPERIMENT_DIR.resolve()
+    folder = (config.EXPERIMENT_DIR / experiment_id).resolve()
+    freed = 0
+    if folder != root and folder.is_relative_to(root):
+        freed, _ = _tree_bytes(folder)
+        if folder.exists():
+            try:
+                shutil.rmtree(folder)
+            except OSError as exc:
+                raise ResourceInUse(
+                    f"Could not remove the model artifact for experiment '{experiment['name']}': {exc}. Close any program using it and try again."
+                ) from exc
+    with db() as conn:
+        conn.execute("DELETE FROM experiments WHERE id = ?", (experiment_id,))
+    return {
+        "deleted": True,
+        "id": experiment_id,
+        "name": experiment["name"],
+        "freed_bytes": freed,
+        "note": "The experiment record and its model artifact folder were removed. The dataset it was trained on was not changed.",
+    }
 
 
 def train_experiment(

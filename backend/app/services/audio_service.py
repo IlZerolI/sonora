@@ -19,7 +19,8 @@ from fastapi import UploadFile
 from .. import config
 from ..core import audio_io, dsp
 from ..db import db, row_to_dict, utcnow
-from ..errors import BadRequest, NotFound
+from ..errors import BadRequest, NotFound, ResourceInUse
+from .job_service import active_jobs_referencing
 
 
 def _now_id() -> str:
@@ -262,6 +263,99 @@ def cleanup_derived(max_age_hours: float) -> dict[str, Any]:
                 conn.execute("DELETE FROM assets WHERE id = ?", (row["id"],))
                 removed += 1
     return {"removed": removed, "freed_bytes": freed}
+
+
+# Job types whose parameters can point at a recording.
+ASSET_JOB_TYPES = ("transcribe", "classify", "batch_analysis", "pipeline")
+
+
+def _descendant_ids(conn: Any, root_id: str) -> list[str]:
+    """Ids of every asset derived (directly or indirectly) from `root_id`, in breadth-first order."""
+    seen = {root_id}
+    ordered: list[str] = []
+    frontier = [root_id]
+    while frontier:
+        marks = ", ".join("?" for _ in frontier)
+        rows = conn.execute(f"SELECT id FROM assets WHERE parent_id IN ({marks}) ORDER BY created_at, id", frontier).fetchall()
+        frontier = []
+        for row in rows:
+            if row["id"] not in seen:
+                seen.add(row["id"])
+                ordered.append(row["id"])
+                frontier.append(row["id"])
+    return ordered
+
+
+def delete_asset(asset_id: str) -> dict[str, Any]:
+    """Permanently remove a recording, every version derived from it and the runs attached to them.
+
+    Files on disk are removed before the database rows, so a file that cannot be deleted (for
+    example because another program has it open) leaves the records intact and can be retried.
+    Refused with 409 while a queued/running job still references one of the recordings. Job history
+    and pipeline run history are kept as history; datasets, experiments and pipelines are untouched.
+    """
+    asset = get_asset(asset_id)
+    with db() as conn:
+        descendants = _descendant_ids(conn, asset_id)
+        ids = [asset_id] + descendants
+        marks = ", ".join("?" for _ in ids)
+        rows = conn.execute(f"SELECT * FROM assets WHERE id IN ({marks})", ids).fetchall()
+    by_id = {row["id"]: row for row in rows}
+    ordered = [by_id[i] for i in ids if i in by_id]
+    removed_ids = [row["id"] for row in ordered]
+
+    blockers: list[dict[str, str]] = []
+    seen_jobs: set[str] = set()
+    for item_id in removed_ids:
+        for job in active_jobs_referencing(item_id, ASSET_JOB_TYPES):
+            if job["id"] not in seen_jobs:
+                seen_jobs.add(job["id"])
+                blockers.append(job)
+    if blockers:
+        listed = ", ".join(f"'{job['title']}' ({job['id']})" for job in blockers[:3])
+        more = f" and {len(blockers) - 3} more" if len(blockers) > 3 else ""
+        raise ResourceInUse(
+            f"Recording '{asset['name']}' is still in use by an active job: {listed}{more}. "
+            "Wait for it to finish or cancel it in the Job Center first.",
+            extra={"job_ids": [job["id"] for job in blockers]},
+        )
+
+    freed = 0
+    missing = 0
+    for row in ordered:
+        path = path_for_row(row)
+        if path is None:
+            continue
+        if not path.exists():
+            missing += 1
+            continue
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            freed += size
+        except OSError as exc:
+            raise ResourceInUse(
+                f"Could not remove the audio file for '{row['name']}': {exc}. Close any program using it and try again.",
+                extra={"failed_asset_id": row["id"]},
+            ) from exc
+
+    with db() as conn:
+        marks = ", ".join("?" for _ in removed_ids)
+        speech_runs = conn.execute(f"DELETE FROM speech_runs WHERE asset_id IN ({marks})", removed_ids).rowcount
+        classification_runs = conn.execute(f"DELETE FROM classification_runs WHERE asset_id IN ({marks})", removed_ids).rowcount
+        assets_deleted = conn.execute(f"DELETE FROM assets WHERE id IN ({marks})", removed_ids).rowcount
+    return {
+        "deleted": True,
+        "id": asset_id,
+        "name": asset["name"],
+        "deleted_asset_ids": removed_ids,
+        "assets_deleted": assets_deleted,
+        "speech_runs_deleted": speech_runs,
+        "classification_runs_deleted": classification_runs,
+        "freed_bytes": freed,
+        "files_missing": missing,
+        "note": "Audio files and the transcripts/classification results attached to them were removed. Job and pipeline run history are kept; datasets, experiments and saved pipelines are not affected.",
+    }
 
 
 def path_for_row(row: Any) -> Path | None:

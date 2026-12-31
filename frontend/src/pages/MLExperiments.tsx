@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { BrainCircuit, Dna, Download, FlaskConical, GitCompare, ListChecks, Play, RotateCcw, Target, TrendingUp } from "lucide-react";
+import { BrainCircuit, Dna, Download, FlaskConical, GitCompare, ListChecks, Play, RotateCcw, Target, Trash2, TrendingUp } from "lucide-react";
 import { api, assetFileUrl, errorMessage } from "../api/client";
 import type { Curve, Experiment, Prediction, SplitMetrics } from "../api/types";
 import { LineChart, ScoreBars } from "../components/charts";
@@ -8,6 +8,7 @@ import { NumField, SelectField } from "../components/processParams";
 import { Badge, Button, Card, EmptyState, InlineError, KV, Notice, Spinner, Stat, cx } from "../components/ui";
 import { heatColor, seriesColor } from "../lib/color";
 import { formatAccuracy, formatClock, formatNumber, formatPercent } from "../lib/format";
+import { deleteExperimentPrompt, experimentDeletedMessage } from "../lib/library";
 import { useAsync } from "../lib/hooks";
 import { openJobCenter } from "../lib/jobs";
 import { useApp } from "../state/AppContext";
@@ -57,25 +58,30 @@ export function MLExperiments() {
 
   // --- active experiment
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Keep the selection valid whenever a fresh list arrives: keep a freshly trained/reproduced
+  // experiment even while the refresh is in flight, otherwise fall back to the first one (or nothing).
   useEffect(() => {
-    // Only pick a default when nothing is selected; never override a freshly trained/reproduced experiment
-    // while the refreshed list is still in flight.
-    if (selectedId === null && experiments.data && experiments.data.items.length > 0) {
-      setSelectedId(experiments.data.items[0].id);
-    }
-  }, [experiments.data, selectedId]);
+    const data = experiments.data;
+    if (!data) return;
+    setSelectedId((current) => (current && data.items.some((item) => item.id === current) ? current : data.items[0]?.id ?? null));
+  }, [experiments.data]);
   const activeQuery = useAsync(() => api.experiment(selectedId!), [selectedId], !!selectedId);
-  const active = activeQuery.data;
+  // useAsync keeps the previous result while the next one loads; only trust it when it belongs to
+  // the current selection, so a deleted or just-switched experiment never renders with stale data.
+  const active = selectedId && activeQuery.data && activeQuery.data.id === selectedId ? activeQuery.data : null;
 
   const [reproducing, setReproducing] = useState(false);
   const [reproError, setReproError] = useState<string | null>(null);
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState<string | null>(null);
   const [prediction, setPrediction] = useState<Prediction | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     setPrediction(null);
     setPredictError(null);
+    setDeleteError(null);
   }, [selectedId, selected?.id]);
 
   const buildHyperparameters = (): Record<string, unknown> => {
@@ -201,6 +207,29 @@ export function MLExperiments() {
     }
   };
 
+  // Deletes the active experiment and its artifact folder. The dataset it was trained on is not
+  // touched; once the last experiment of a dataset is gone, that dataset can be deleted in Datasets.
+  const removeExperiment = async () => {
+    if (!active || deleting) return;
+    if (!window.confirm(deleteExperimentPrompt(active))) return;
+    const target = active;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const result = await api.deleteExperiment(target.id);
+      const remaining = (experiments.data?.items ?? []).filter((item) => item.id !== target.id);
+      setSelectedId(remaining[0]?.id ?? null);
+      setListNonce((value) => value + 1);
+      toast("success", experimentDeletedMessage(target.name, result));
+    } catch (err) {
+      const message = errorMessage(err);
+      setDeleteError(message);
+      toast("error", "Experiment delete failed: " + message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const datasetOptions = (datasets.data?.items ?? []).map((item) => ({ value: item.id, label: item.name + " · " + item.item_count + " items · " + item.label_count + " classes" }));
   const list = experiments.data?.items ?? [];
 
@@ -318,11 +347,13 @@ export function MLExperiments() {
             subtitle={"Experiment " + active.id + " · created " + formatClock(active.created_at) + " · dataset '" + active.config.dataset_name + "' (" + active.config.dataset_source + ")"}
             actions={
               <div className="btn-row wrap">
-                <Button size="sm" icon={<RotateCcw size={13} />} busy={reproducing} disabled={reproducing} onClick={() => void reproduce()}>Reproduce with same seed</Button>
+                <Button size="sm" icon={<RotateCcw size={13} />} busy={reproducing} disabled={reproducing || deleting} onClick={() => void reproduce()}>Reproduce with same seed</Button>
                 <a className="btn btn-ghost btn-sm" href={api.artifactUrl(active.id)} download><Download size={13} aria-hidden /><span>Download model artifact</span></a>
+                <Button size="sm" variant="danger" icon={<Trash2 size={13} />} busy={deleting} disabled={deleting || reproducing} onClick={() => void removeExperiment()}>Delete experiment</Button>
               </div>
             }
           >
+            {deleteError && <InlineError message={deleteError} onDismiss={() => setDeleteError(null)} />}
             {reproError && <InlineError message={reproError} onDismiss={() => setReproError(null)} />}
             <div className="stat-grid stat-grid-4">
               <Stat label="Held-out test accuracy" value={formatAccuracy(test.accuracy)} sub={(test.n_samples ?? 0) + " test samples · " + (active.results.test_is_held_out === false ? "not held out" : "never used for fitting or model selection")} tone="accent" />
@@ -546,6 +577,26 @@ export function MLExperiments() {
             )}
           </Card>
         </>
+      )}
+
+      {active && !test && (
+        <Card
+          title={active.name}
+          icon={<Target size={16} />}
+          subtitle={"Experiment " + active.id + " · created " + formatClock(active.created_at) + " · " + active.status}
+          actions={
+            <div className="btn-row wrap">
+              <Badge tone={active.status === "failed" ? "bad" : "neutral"}>{active.status}</Badge>
+              <Button size="sm" variant="danger" icon={<Trash2 size={13} />} busy={deleting} disabled={deleting} onClick={() => void removeExperiment()}>Delete experiment</Button>
+            </div>
+          }
+        >
+          {deleteError && <InlineError message={deleteError} onDismiss={() => setDeleteError(null)} />}
+          <Notice tone={active.status === "failed" ? "bad" : "info"} title={"This experiment " + active.status}>
+            {String((active.results as unknown as { error?: unknown } | undefined)?.error ?? "No metrics or model artifact were saved for this experiment.")}
+          </Notice>
+          <p className="inline-note small">Failed experiments have no metrics, curves or model artifact. Their record can be deleted here; the dataset they were trained on is not changed.</p>
+        </Card>
       )}
     </div>
   );
